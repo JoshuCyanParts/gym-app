@@ -24,22 +24,24 @@ export function Onboarding() {
 
   async function finish() {
     setBusy(true);
-    await db.transaction('rw', [db.kv, db.bodyWeights, db.machines, db.sessions, db.entries, db.sets], async () => {
+    await db.transaction('rw', [db.kv, db.gyms, db.bodyWeights, db.machines, db.sessions, db.entries, db.sets], async () => {
       await setKV('profile', p);
+      const gymId = uid();
+      await db.gyms.add({ id: gymId, name: p.store || 'FIT365（店舗未確定）', unconfirmed: !p.store || undefined, createdAt: Date.now() });
       if (p.initialWeight && p.initialDate) {
         await db.bodyWeights.add({ id: uid(), date: p.initialDate, weight: p.initialWeight, createdAt: Date.now() });
       }
       if (importFirst) {
         const sessionId = uid();
-        const ts = dayToTs('2026-11-30') + 19 * 3600000;
-        await db.sessions.add({ id: sessionId, startedAt: ts, endedAt: ts + 3600000, status: 'done', store: p.store || undefined, notes: '初回。全体的に軽すぎた（あと10回程度できる余力）' });
+        const ts = dayToTs('2026-11-30') + 12 * 3600000;
+        await db.sessions.add({ id: sessionId, startedAt: ts, endedAt: ts + 3600000, status: 'done', gymId, timeUnknown: true, store: p.store || 'FIT365（店舗未確定）', notes: '初回。全体的に軽すぎた（あと10回程度できる余力）' });
         for (const [i, f] of FIRST_SESSION.entries()) {
           const machineId = uid();
           const entryId = uid();
-          await db.machines.add({ id: machineId, exerciseId: f.exerciseId, name: f.name, store: p.store || undefined, active: true, createdAt: Date.now() });
-          await db.entries.add({ id: entryId, sessionId, machineId, order: i });
-          // 回数・セット数・RIRは不明のため未入力
-          await db.sets.add({ id: uid(), entryId, sessionId, machineId, index: 0, weight: f.weight, done: true, doneAt: ts });
+          await db.machines.add({ id: machineId, exerciseId: f.exerciseId, name: f.name, gymId, unit: 'kg', active: true, createdAt: Date.now() });
+          await db.entries.add({ id: entryId, sessionId, machineId, order: i, note: 'セット数・回数・余力は未記録' });
+          // 回数・セット数・余力は不明のため未入力（使用重量のみ）
+          await db.sets.add({ id: uid(), entryId, sessionId, machineId, index: 0, weight: f.weight, unit: 'kg', done: true, doneAt: ts, note: '使用重量のみ記録（回数・セット数不明）' });
         }
       }
       await setKV('onboarded', true);
@@ -85,7 +87,7 @@ export function Onboarding() {
         <div style={{ height: 14 }} />
         <NumField label="目標体重" suffix="kg" value={p.goalWeight} onChange={set('goalWeight')} />
         <label className="field">
-          <span>利用店舗</span>
+          <span>よく使うジム</span>
           <input value={p.store} placeholder="例: FIT365 ○○店（未定なら空欄）" onChange={(e) => set('store')(e.target.value)} />
         </label>
       </div>
@@ -97,7 +99,7 @@ export function Onboarding() {
         </div>
         <div className="grow">
           <div className="bold">2026/11/30 の実績を登録</div>
-          <div className="small muted">チェストプレス 23kg・レッグエクステンション 27kg・レッグプレス 45kg（回数・RIRは未入力）</div>
+          <div className="small muted">チェストプレス 23kg・レッグエクステンション 27kg・レッグプレス 45kg（回数・セット数・余力は未入力）</div>
         </div>
       </button>
 

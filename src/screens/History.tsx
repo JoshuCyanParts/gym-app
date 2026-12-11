@@ -1,6 +1,6 @@
 import { useLiveQuery } from 'dexie-react-hooks';
 import { useState } from 'react';
-import { BODY_PART_LABEL, db } from '../db';
+import { BODY_PART_LABEL, db, unitOf } from '../db';
 import type { Nav } from '../App';
 import { Icon } from '../components/ui';
 import { LineChart } from '../components/LineChart';
@@ -17,10 +17,12 @@ export function History({ nav }: { nav: Nav }) {
       db.machines.toArray(),
       db.exercises.toArray(),
     ]);
-    return { sessions, entries, sets, machines, exercises };
+    const gyms = await db.gyms.toArray();
+    return { sessions, entries, sets, machines, exercises, gyms };
   });
   if (!data) return null;
-  const { sessions, entries, sets, machines, exercises } = data;
+  const { sessions, entries, sets, machines, exercises, gyms } = data;
+  const gMap = new Map(gyms.map((g) => [g.id, g]));
   const mMap = new Map(machines.map((m) => [m.id, m]));
   const xMap = new Map(exercises.map((x) => [x.id, x]));
 
@@ -51,8 +53,9 @@ export function History({ nav }: { nav: Nav }) {
                     {Icon.chevron}
                   </div>
                 </div>
+                <div className="tiny muted" style={{ marginTop: 2 }}>📍 {gMap.get(s.gymId ?? '')?.name ?? s.store ?? 'ジム未設定'}</div>
                 <div className="small muted ellipsis" style={{ marginTop: 4 }}>
-                  {es.map((e) => mMap.get(e.machineId)?.name ?? '?').join('・') || '種目なし'}
+                  {es.map((e) => (e.status === 'skipped' ? `(${mMap.get(e.machineId)?.name ?? '?'}・スキップ)` : mMap.get(e.machineId)?.name ?? '?')).join('・') || '種目なし'}
                 </div>
                 <div className="row" style={{ marginTop: 8, flexWrap: 'wrap' }}>
                   {parts.map((p) => (
@@ -71,7 +74,7 @@ export function History({ nav }: { nav: Nav }) {
           {machines.length === 0 && <div className="empty">まだ記録がありません</div>}
           {machines
             .map((m) => {
-              const ms = sets.filter((x) => x.machineId === m.id && x.done && x.weight);
+              const ms = sets.filter((x) => x.machineId === m.id && x.done && x.weight && !x.warmup);
               const bySession = new Map<string, number>();
               for (const x of ms) bySession.set(x.sessionId, Math.max(bySession.get(x.sessionId) ?? 0, x.weight!));
               const points = [...bySession.entries()]
@@ -88,18 +91,21 @@ export function History({ nav }: { nav: Nav }) {
                   <div className="row between">
                     <div className="grow">
                       <div className="bold ellipsis">{m.name}</div>
-                      <div className="tiny muted">{x ? BODY_PART_LABEL[x.bodyPart] : ''}{m.maker ? ` ・ ${m.maker}` : ''}</div>
+                      <div className="tiny muted">
+                        {x ? BODY_PART_LABEL[x.bodyPart] : ''} ・ {gMap.get(m.gymId ?? '')?.name ?? 'ジム未設定'}
+                        {m.maker ? ` ・ ${m.maker}` : ''}
+                      </div>
                     </div>
                     <div style={{ textAlign: 'right' }}>
                       <div className="tiny muted">最高重量</div>
-                      <div className="bold num">{best ? `${fmtKg(best)}kg` : '—'}</div>
+                      <div className="bold num">{best ? `${fmtKg(best)}${unitOf(m)}` : '—'}</div>
                     </div>
                   </div>
                   {points.length >= 2 ? (
                     <LineChart points={points} height={90} unit="kg" />
                   ) : (
                     <div className="tiny dim" style={{ marginTop: 6 }}>
-                      {points.length === 1 ? `${fmtDate(points[0].t)} ${fmtKg(points[0].v)}kg（2回以上でグラフ表示）` : '記録なし'}
+                      {points.length === 1 ? `${fmtDate(points[0].t)} ${fmtKg(points[0].v)}${unitOf(m)}（2回以上でグラフ表示）` : '記録なし'}
                     </div>
                   )}
                 </div>

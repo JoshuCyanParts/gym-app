@@ -2,15 +2,19 @@ import { useLiveQuery } from 'dexie-react-hooks';
 import { useState } from 'react';
 import { BODY_PART_LABEL, db, uid, type BodyPart, type Machine } from '../db';
 import { NumField } from './ui';
+import { Illust } from './Illust';
+import { fmtKg } from '../format';
 
 export const MAKERS = ['MATRIX', 'Life Fitness', 'Hammer Strength', 'Technogym', 'CYBEX', 'HOIST', 'BULL', 'RealLeader'];
 
 /** マシンの新規登録・編集フォーム */
-export function MachineForm(props: { machine?: Machine; defaultStore?: string; onSaved: (m: Machine) => void; onDelete?: () => void }) {
+export function MachineForm(props: { machine?: Machine; defaultGymId?: string; onSaved: (m: Machine) => void; onDelete?: () => void }) {
   const exercises = useLiveQuery(() => db.exercises.toArray(), []);
+  const gyms = useLiveQuery(() => db.gyms.toArray(), []);
   const [m, setM] = useState<Machine>(
-    props.machine ?? { id: uid(), exerciseId: '', name: '', active: true, createdAt: Date.now(), store: props.defaultStore || undefined },
+    props.machine ?? { id: uid(), exerciseId: '', name: '', active: true, createdAt: Date.now(), gymId: props.defaultGymId, unit: 'kg' },
   );
+  const [optText, setOptText] = useState((props.machine?.weightOptions ?? []).join(', '));
   const [part, setPart] = useState<BodyPart | null>(null);
   const set = <K extends keyof Machine>(k: K, v: Machine[K]) => setM((x) => ({ ...x, [k]: v }));
   const ex = exercises?.find((x) => x.id === m.exerciseId);
@@ -18,7 +22,8 @@ export function MachineForm(props: { machine?: Machine; defaultStore?: string; o
   async function save() {
     const name = m.name.trim() || ex?.name || '';
     if (!m.exerciseId) return alert('種目を選んでください');
-    const saved = { ...m, name, maker: m.maker?.trim() || undefined, series: m.series?.trim() || undefined };
+    const opts = parseOptions(optText);
+    const saved = { ...m, name, maker: m.maker?.trim() || undefined, series: m.series?.trim() || undefined, weightOptions: opts.length ? opts : undefined };
     await db.machines.put(saved);
     props.onSaved(saved);
   }
@@ -39,7 +44,7 @@ export function MachineForm(props: { machine?: Machine; defaultStore?: string; o
         </div>
         {list.map((x) => (
           <button key={x.id} className="list-item" onClick={() => setM((v) => ({ ...v, exerciseId: x.id, name: v.name || x.name }))}>
-            <div className="part-dot">{BODY_PART_LABEL[x.bodyPart]}</div>
+            <Illust exerciseId={x.id} size={40} />
             <div className="grow">
               <div className="bold">{x.name}</div>
               {x.aliases.length > 0 && <div className="tiny dim ellipsis">{x.aliases.join('・')}</div>}
@@ -53,9 +58,9 @@ export function MachineForm(props: { machine?: Machine; defaultStore?: string; o
   return (
     <div>
       <button className="card row" style={{ width: '100%', textAlign: 'left', marginBottom: 14 }} onClick={() => set('exerciseId', '')}>
-        <div className="part-dot">{ex ? BODY_PART_LABEL[ex.bodyPart] : ''}</div>
+        <Illust exerciseId={ex?.id} size={48} />
         <div className="grow">
-          <div className="tiny muted">種目</div>
+          <div className="tiny muted">種目{ex ? `（${BODY_PART_LABEL[ex.bodyPart]}）` : ''}</div>
           <div className="bold">{ex?.name}</div>
         </div>
         <span className="small" style={{ color: 'var(--accent)' }}>変更</span>
@@ -63,6 +68,17 @@ export function MachineForm(props: { machine?: Machine; defaultStore?: string; o
       <label className="field">
         <span>マシン名（公式アプリ上の名称など）</span>
         <input value={m.name} placeholder={ex?.name} onChange={(e) => set('name', e.target.value)} />
+      </label>
+      <label className="field">
+        <span>ジム</span>
+        <select value={m.gymId ?? ''} onChange={(e) => set('gymId', e.target.value || undefined)}>
+          <option value="">（ジム未設定）</option>
+          {gyms?.map((g) => (
+            <option key={g.id} value={g.id}>
+              {g.name}
+            </option>
+          ))}
+        </select>
       </label>
       <label className="field">
         <span>メーカー</span>
@@ -78,18 +94,45 @@ export function MachineForm(props: { machine?: Machine; defaultStore?: string; o
         <input value={m.series ?? ''} placeholder="例: G7、EAGLE（不明なら空欄）" onChange={(e) => set('series', e.target.value)} />
       </label>
       <div style={{ height: 14 }} />
-      <div className="grid2">
-        <NumField label="重量刻み" suffix="kg" value={m.increment} onChange={(v) => set('increment', v && v > 0 ? v : undefined)} />
-        <NumField label="最小重量" suffix="kg" value={m.minWeight} onChange={(v) => set('minWeight', v)} />
+      <div className="field">
+        <span>重量の単位</span>
+        <div className="chips">
+          {(['kg', 'lb'] as const).map((u) => (
+            <button key={u} type="button" className={`chip ${(m.unit ?? 'kg') === u ? 'on' : ''}`} onClick={() => set('unit', u)}>
+              {u}
+            </button>
+          ))}
+        </div>
       </div>
       <div style={{ height: 14 }} />
       <div className="grid2">
-        <NumField label="最大重量" suffix="kg" value={m.maxWeight} onChange={(v) => set('maxWeight', v)} />
-        <label className="field">
-          <span>設置店舗</span>
-          <input value={m.store ?? ''} onChange={(e) => set('store', e.target.value || undefined)} />
-        </label>
+        <NumField label="重量刻み" suffix={m.unit ?? 'kg'} value={m.increment} onChange={(v) => set('increment', v && v > 0 ? v : undefined)} />
+        <NumField label="最小重量" suffix={m.unit ?? 'kg'} value={m.minWeight} onChange={(v) => set('minWeight', v)} />
       </div>
+      <div style={{ height: 14 }} />
+      <div className="grid2">
+        <NumField label="最大重量" suffix={m.unit ?? 'kg'} value={m.maxWeight} onChange={(v) => set('maxWeight', v)} />
+        <div />
+      </div>
+      <div style={{ height: 14 }} />
+      <label className="field">
+        <span>選択できる重量（わかる場合。カンマ区切り）</span>
+        <input value={optText} placeholder="例: 4.5, 9, 13.5, 18, 22.3" onChange={(e) => setOptText(e.target.value)} />
+      </label>
+      {m.increment && m.minWeight !== undefined && m.maxWeight !== undefined && (
+        <button
+          type="button"
+          className="btn sm"
+          style={{ marginTop: 8 }}
+          onClick={() => {
+            const list: number[] = [];
+            for (let w = m.minWeight!; w <= m.maxWeight! + 1e-9 && list.length < 80; w += m.increment!) list.push(Math.round(w * 100) / 100);
+            setOptText(list.map(fmtKg).join(', '));
+          }}
+        >
+          最小〜最大と刻みから作成
+        </button>
+      )}
       <div style={{ height: 14 }} />
       <label className="field">
         <span>シート位置・調整メモ</span>
@@ -118,4 +161,13 @@ export function MachineForm(props: { machine?: Machine; defaultStore?: string; o
       )}
     </div>
   );
+}
+
+function parseOptions(text: string): number[] {
+  const nums = text
+    .replace(/[０-９．，、]/g, (c) => (c === '，' || c === '、' ? ',' : String.fromCharCode(c.charCodeAt(0) - 0xfee0)))
+    .split(/[,\s]+/)
+    .map(Number)
+    .filter((n) => Number.isFinite(n) && n > 0);
+  return [...new Set(nums)].sort((a, b) => a - b);
 }

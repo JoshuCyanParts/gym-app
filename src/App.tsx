@@ -12,13 +12,15 @@ import { Settings } from './screens/Settings';
 import { Onboarding } from './screens/Onboarding';
 import { SessionScreen } from './screens/Session';
 import { Machines } from './screens/Machines';
+import { ImportScreen } from './screens/Import';
 
 export type Tab = 'home' | 'history' | 'weight' | 'settings';
-export type View = { kind: 'tab' } | { kind: 'session'; id: string } | { kind: 'machines' };
+export type View = { kind: 'tab' } | { kind: 'session'; id: string } | { kind: 'machines' } | { kind: 'import' };
 
 export interface Nav {
   openSession: (id: string) => void;
   openMachines: () => void;
+  openImport: () => void;
   back: () => void;
   setTab: (t: Tab) => void;
 }
@@ -57,6 +59,7 @@ export function App() {
   const nav: Nav = {
     openSession: (id) => setView({ kind: 'session', id }),
     openMachines: () => setView({ kind: 'machines' }),
+    openImport: () => setView({ kind: 'import' }),
     back: () => setView({ kind: 'tab' }),
     setTab: (t) => {
       setTab(t);
@@ -77,6 +80,7 @@ export function App() {
       <ToastHost />
       {view.kind === 'session' && <SessionScreen id={view.id} nav={nav} />}
       {view.kind === 'machines' && <Machines nav={nav} />}
+      {view.kind === 'import' && <ImportScreen nav={nav} />}
       {view.kind === 'tab' && (
         <>
           {tab === 'home' && <Home nav={nav} />}

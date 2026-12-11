@@ -1,4 +1,5 @@
 import { useEffect, useState, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
 
 export const Icon = {
   home: (
@@ -82,14 +83,15 @@ export function Sheet(props: { title?: string; onClose: () => void; children: Re
       document.body.style.overflow = prev;
     };
   }, []);
-  return (
+  return createPortal(
     <div className="overlay" onClick={props.onClose}>
       <div className="sheet" onClick={(e) => e.stopPropagation()} role="dialog">
         <div className="sheet-grip" />
         {props.title && <h2>{props.title}</h2>}
         {props.children}
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }
 

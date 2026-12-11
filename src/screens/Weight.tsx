@@ -13,6 +13,11 @@ export function Weight() {
   const [day, setDay] = useState(isoDay(Date.now()));
   const [w, setW] = useState<number | undefined>(undefined);
   const [range, setRange] = useState<30 | 90 | 0>(90);
+  const [place, setPlace] = useState('');
+  const [time, setTime] = useState('');
+  const [timing, setTiming] = useState<'before' | 'after' | 'other' | undefined>(undefined);
+  const [more, setMore] = useState(false);
+  const gyms = useLiveQuery(() => db.gyms.toArray(), []);
 
   const latest = data?.weights[data.weights.length - 1];
   useEffect(() => {
@@ -27,8 +32,9 @@ export function Weight() {
   async function save() {
     if (!w || w < 20 || w > 400) return alert('体重を入力してください');
     const existing = await db.bodyWeights.where('date').equals(day).first();
-    if (existing) await db.bodyWeights.update(existing.id, { weight: w });
-    else await db.bodyWeights.add({ id: uid(), date: day, weight: w, createdAt: Date.now() });
+    const extra = { place: place.trim() || undefined, time: time || undefined, timing };
+    if (existing) await db.bodyWeights.update(existing.id, { weight: w, ...extra });
+    else await db.bodyWeights.add({ id: uid(), date: day, weight: w, ...extra, createdAt: Date.now() });
     toast(existing ? '上書きしました' : '記録しました');
   }
 
@@ -59,11 +65,41 @@ export function Weight() {
             <Stepper value={w} step={0.1} decimal onChange={setW} />
           </div>
         </div>
+        {more ? (
+          <div style={{ marginTop: 14 }}>
+            <div className="grid2">
+              <label className="field">
+                <span>測定場所</span>
+                <input list="places" value={place} placeholder="例: 自宅" onChange={(e) => setPlace(e.target.value)} />
+                <datalist id="places">
+                  <option value="自宅" />
+                  {gyms?.map((g) => <option key={g.id} value={g.name} />)}
+                </datalist>
+              </label>
+              <label className="field">
+                <span>時刻</span>
+                <input type="time" value={time} onChange={(e) => setTime(e.target.value)} />
+              </label>
+            </div>
+            <div className="chips" style={{ marginTop: 10 }}>
+              {([['before', 'トレーニング前'], ['after', 'トレーニング後'], ['other', 'その他']] as const).map(([v, l]) => (
+                <button key={v} className={`chip ${timing === v ? 'on' : ''}`} onClick={() => setTiming(timing === v ? undefined : v)}>
+                  {l}
+                </button>
+              ))}
+            </div>
+          </div>
+        ) : (
+          <button className="btn ghost sm" style={{ marginTop: 8, padding: 0 }} onClick={() => setMore(true)}>
+            ＋ 測定場所・時刻など（体重計の違いの確認用）
+          </button>
+        )}
         <button className="btn primary block" style={{ marginTop: 14 }} onClick={save}>
           記録する
         </button>
       </div>
 
+      <div className="tiny dim" style={{ margin: '8px 4px 0' }}>測定場所（体重計）・服装・食事で1kg前後は変わります。少ない記録での増減は気にしすぎないでください。</div>
       <div className="stats" style={{ marginTop: 12 }}>
         <div className="stat">
           <div className="v num">{fmtDiff(latest && start !== undefined ? latest.weight - start : undefined)}</div>
@@ -101,6 +137,11 @@ export function Weight() {
             <div key={x.id} className="list-item">
               <div className="grow">
                 <div className="bold">{fmtShortDate(dayToTs(x.date))}</div>
+                {(x.place || x.time || x.timing) && (
+                  <div className="tiny muted">
+                    {[x.place, x.time, x.timing === 'before' ? 'トレ前' : x.timing === 'after' ? 'トレ後' : undefined].filter(Boolean).join(' ・ ')}
+                  </div>
+                )}
               </div>
               <div className="num bold">{fmtKg(x.weight)}kg</div>
               <div className="num small" style={{ width: 56, textAlign: 'right', color: prev && x.weight < prev.weight ? 'var(--accent)' : 'var(--sub)' }}>

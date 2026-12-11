@@ -20,6 +20,7 @@ const DEFS: Def[] = [
   ['chin-assist', 'チンアシスト', 'back', ['広背筋'], ['上腕二頭筋'], ['アシストチンニング']],
   // 肩
   ['shoulder-press', 'ショルダープレス', 'shoulders', ['三角筋前部・中部'], ['上腕三頭筋'], []],
+  ['lateral-raise', 'ラテラルレイズ', 'shoulders', ['三角筋中部'], ['僧帽筋上部'], ['サイドレイズ']],
   ['rear-delt', 'リアデルトフライ', 'shoulders', ['三角筋後部'], ['菱形筋'], ['リアデルト', 'リアデルトイド']],
   // 腕
   ['biceps-curl', 'バイセプスカール', 'arms', ['上腕二頭筋'], ['上腕筋'], ['プリチャーカールベンチ', 'バイセプストライセプス']],
@@ -41,6 +42,8 @@ const DEFS: Def[] = [
   // 有酸素
   ['treadmill', 'トレッドミル', 'cardio', ['心肺'], [], []],
   ['bike', 'エアロバイク', 'cardio', ['心肺'], [], ['リカンベントバイク']],
+  ['warmup', 'ウォーミングアップ', 'cardio', ['全身'], [], ['アップ']],
+  ['cardio-other', '有酸素運動（種類未指定）', 'cardio', ['心肺'], [], ['有酸素', 'クロストレーナー']],
 ];
 
 export const BUILTIN_EXERCISES: Exercise[] = DEFS.map(([id, name, bodyPart, primaryMuscles, secondaryMuscles, aliases]) => ({

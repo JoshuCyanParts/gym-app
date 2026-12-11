@@ -2,7 +2,7 @@ import { db, setKV, TABLES } from '../db';
 import { fmtDate } from '../format';
 
 const APP_ID = 'gym-app';
-const FORMAT_VERSION = 1;
+const FORMAT_VERSION = 2;
 
 export async function exportJSON(): Promise<string> {
   const tables: Record<string, unknown[]> = {};
@@ -85,7 +85,8 @@ function csvCell(v: unknown) {
 }
 
 export async function exportCSV() {
-  const [sessions, entries, sets, machines, exercises] = await Promise.all([
+  const [gyms, sessions, entries, sets, machines, exercises] = await Promise.all([
+    db.gyms.toArray(),
     db.sessions.toArray(),
     db.entries.toArray(),
     db.sets.toArray(),
@@ -96,7 +97,8 @@ export async function exportCSV() {
   const eMap = new Map(entries.map((e) => [e.id, e]));
   const mMap = new Map(machines.map((m) => [m.id, m]));
   const xMap = new Map(exercises.map((x) => [x.id, x]));
-  const rows = [['日付', '種目', 'マシン', 'メーカー', '種目順', 'セット', '重量kg', '回数', 'RIR', '完了', '予定重量', '予定回数']];
+  const gMap = new Map(gyms.map((g) => [g.id, g]));
+  const rows = [['日付', 'ジム', '種目', 'マシン', 'メーカー', '種目順', '種目の状態', 'セット', 'ウォームアップ', '重量', '単位', '回数', '余力', '時間(分)', '完了', '予定重量', '予定回数', 'メモ']];
   const sorted = [...sets].sort((a, b) => {
     const sa = sMap.get(a.sessionId)?.startedAt ?? 0;
     const sb = sMap.get(b.sessionId)?.startedAt ?? 0;
@@ -106,17 +108,23 @@ export async function exportCSV() {
     const m = mMap.get(s.machineId);
     rows.push([
       fmtDate(sMap.get(s.sessionId)?.startedAt ?? 0),
+      gMap.get(sMap.get(s.sessionId)?.gymId ?? '')?.name ?? '',
       xMap.get(m?.exerciseId ?? '')?.name ?? '',
       m?.name ?? '',
       m?.maker ?? '',
       String((eMap.get(s.entryId)?.order ?? 0) + 1),
+      eMap.get(s.entryId)?.status === 'skipped' ? 'スキップ' : eMap.get(s.entryId)?.status === 'aborted' ? '中止' : '',
       String(s.index + 1),
+      s.warmup ? '1' : '',
       String(s.weight ?? ''),
+      s.weight !== undefined ? (s.unit ?? 'kg') : '',
       String(s.reps ?? ''),
       String(s.rir ?? ''),
+      String(s.minutes ?? ''),
       s.done ? '1' : '0',
       String(s.plannedWeight ?? ''),
       String(s.plannedReps ?? ''),
+      s.note ?? '',
     ]);
   }
   const csv = '﻿' + rows.map((r) => r.map(csvCell).join(',')).join('\n');

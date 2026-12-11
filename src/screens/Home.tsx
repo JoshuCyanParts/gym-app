@@ -1,11 +1,12 @@
 import { useLiveQuery } from 'dexie-react-hooks';
 import { useEffect, useState } from 'react';
-import { BODY_PART_LABEL, db, getKV, type Profile } from '../db';
+import { BODY_PART_LABEL, db, getKV, uid, type Profile } from '../db';
+import { Illust } from '../components/Illust';
 import type { Nav } from '../App';
 import { Sheet, toast } from '../components/ui';
 import { daysBetween, fmtKg, fmtShortDate } from '../format';
 import { backupNow } from '../logic/backup';
-import { startSession, suggestMachineIds } from '../logic/workout';
+import { startSession, suggestExerciseIds } from '../logic/workout';
 
 export const CONDITIONS = [
   { v: 1, label: '最悪' },
@@ -130,39 +131,79 @@ export function Home({ nav }: { nav: Nav }) {
         </div>
       </div>
 
-      {starting && <StartSheet onClose={() => setStarting(false)} onStarted={(id) => nav.openSession(id)} store={profile.store} />}
+      {starting && <StartSheet onClose={() => setStarting(false)} onStarted={(id) => nav.openSession(id)} />}
     </div>
   );
 }
 
-function StartSheet(props: { onClose: () => void; onStarted: (id: string) => void; store?: string }) {
+function StartSheet(props: { onClose: () => void; onStarted: (id: string) => void }) {
   const [condition, setCondition] = useState<number | undefined>(3);
   const [minutes, setMinutes] = useState<number | undefined>(undefined);
   const [selected, setSelected] = useState<string[] | null>(null);
-  const machines = useLiveQuery(() => db.machines.toArray());
-  const exercises = useLiveQuery(() => db.exercises.toArray());
+  const [gymId, setGymId] = useState<string | undefined>(undefined);
+  const [newGym, setNewGym] = useState<string | null>(null);
+  const gyms = useLiveQuery(() => db.gyms.toArray(), []);
+  const exercises = useLiveQuery(() => db.exercises.toArray(), []);
   const [candidates, setCandidates] = useState<string[]>([]);
 
   useEffect(() => {
-    suggestMachineIds().then((ids) => setCandidates(ids));
+    suggestExerciseIds().then(setCandidates);
+    // 前回のジムを初期選択
+    db.sessions
+      .orderBy('startedAt')
+      .last()
+      .then((s) => setGymId((g) => g ?? s?.gymId));
   }, []);
   useEffect(() => {
-    // 利用可能時間に応じて選択数を調整（1種目≒10分）
-    const limit = minutes ? Math.max(1, Math.floor(minutes / 10)) : candidates.length;
+    if (!gymId && gyms?.length === 1) setGymId(gyms[0].id);
+  }, [gyms, gymId]);
+  useEffect(() => {
+    // 利用可能時間に応じて選択数を調整（1種目≒8分）
+    const limit = minutes ? Math.max(1, Math.floor(minutes / 8)) : candidates.length;
     setSelected(candidates.slice(0, limit));
   }, [candidates, minutes]);
 
-  const mMap = new Map(machines?.map((m) => [m.id, m]));
   const xMap = new Map(exercises?.map((x) => [x.id, x]));
 
+  async function addGym() {
+    const name = newGym?.trim();
+    if (!name) return;
+    const id = uid();
+    await db.gyms.add({ id, name, createdAt: Date.now() });
+    setGymId(id);
+    setNewGym(null);
+  }
+
   async function go() {
-    const id = await startSession({ condition, availableMinutes: minutes, machineIds: selected ?? [], store: props.store || undefined });
+    if (!gymId) return alert('ジムを選んでください');
+    const ordered = candidates.filter((c) => selected?.includes(c));
+    const id = await startSession({ condition, availableMinutes: minutes, exerciseIds: ordered, gymId });
     props.onClose();
     props.onStarted(id);
   }
 
   return (
-    <Sheet title="今日のコンディション" onClose={props.onClose}>
+    <Sheet title="今日のトレーニング" onClose={props.onClose}>
+      <div className="section-title" style={{ marginTop: 0 }}>ジム</div>
+      <div className="chips">
+        {gyms?.map((g) => (
+          <button key={g.id} className={`chip ${gymId === g.id ? 'on' : ''}`} onClick={() => setGymId(g.id)}>
+            {g.name}
+          </button>
+        ))}
+        {newGym === null && (
+          <button className="chip" onClick={() => setNewGym('')}>
+            ＋ 新しいジム
+          </button>
+        )}
+      </div>
+      {newGym !== null && (
+        <div className="row" style={{ marginTop: 8 }}>
+          <input autoFocus placeholder="ジム名（例: ○○ジム、わからなければ「ジムB」）" value={newGym} onChange={(e) => setNewGym(e.target.value)} />
+          <button className="btn primary" onClick={addGym}>追加</button>
+        </div>
+      )}
+      <div className="section-title" style={{ marginTop: 18 }}>コンディション</div>
       <div className="chips">
         {CONDITIONS.map((c) => (
           <button key={c.v} className={`chip ${condition === c.v ? 'on' : ''}`} onClick={() => setCondition(c.v)}>
@@ -180,32 +221,29 @@ function StartSheet(props: { onClose: () => void; onStarted: (id: string) => voi
       </div>
       <div className="section-title" style={{ marginTop: 18 }}>メニュー（前回までの種目から）</div>
       {candidates.length === 0 ? (
-        <div className="small muted" style={{ padding: '4px 4px 8px' }}>まだ種目がありません。開始後に「種目を追加」から選んでください。</div>
+        <div className="small muted" style={{ padding: '4px 4px 8px' }}>まだ種目がありません。開始後に「＋ 種目」から選んでください。</div>
       ) : (
         <div className="card" style={{ padding: '0 12px' }}>
           {candidates.map((id) => {
-            const m = mMap.get(id);
-            const x = xMap.get(m?.exerciseId ?? '');
+            const x = xMap.get(id);
             const on = selected?.includes(id);
             return (
-              <button
-                key={id}
-                className="list-item"
-                onClick={() => setSelected((s) => (on ? (s ?? []).filter((v) => v !== id) : [...(s ?? []), id]))}
-              >
+              <button key={id} className="list-item" onClick={() => setSelected((s) => (on ? (s ?? []).filter((v) => v !== id) : [...(s ?? []), id]))}>
                 <div className={`check ${on ? 'on' : ''}`} style={{ width: 32, height: 32, borderRadius: 10 }}>
                   {on && <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" style={{ width: 18 }}><path d="M5 12.5 10 17.5 19 7" /></svg>}
                 </div>
+                <Illust exerciseId={id} size={36} />
                 <div className="grow">
-                  <div className="bold">{m?.name}</div>
-                  <div className="tiny muted">{x ? BODY_PART_LABEL[x.bodyPart] : ''}{m?.maker ? ` ・ ${m.maker}` : ''}</div>
+                  <div className="bold">{x?.name}</div>
+                  <div className="tiny muted">{x ? BODY_PART_LABEL[x.bodyPart] : ''}</div>
                 </div>
               </button>
             );
           })}
         </div>
       )}
-      <button className="btn primary lg block" style={{ marginTop: 18 }} onClick={go}>
+      <div className="tiny dim" style={{ marginTop: 8 }}>選んだジムにその種目のマシンがなければ自動で登録します（重量はマシンごとに別管理）。</div>
+      <button className="btn primary lg block" style={{ marginTop: 14 }} onClick={go} disabled={!gymId}>
         スタート{selected?.length ? `（${selected.length}種目）` : ''}
       </button>
     </Sheet>

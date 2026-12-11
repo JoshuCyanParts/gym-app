@@ -12,6 +12,7 @@ export function Settings({ nav }: { nav: Nav }) {
   const prefs = useLiveQuery(() => getPrefs());
   const lastBackupAt = useLiveQuery(() => getKV<number | null>('lastBackupAt', null));
   const machineCount = useLiveQuery(() => db.machines.count());
+  const gymCount = useLiveQuery(() => db.gyms.count());
   const [persisted, setPersisted] = useState<boolean | null>(null);
 
   useEffect(() => {
@@ -62,11 +63,6 @@ export function Settings({ nav }: { nav: Nav }) {
           <NumField label="初期体重" suffix="kg" value={profile.initialWeight} onChange={(v) => setProfile({ initialWeight: v })} />
           <NumField label="目標体重" suffix="kg" value={profile.goalWeight} onChange={(v) => setProfile({ goalWeight: v })} />
         </div>
-        <div style={{ height: 14 }} />
-        <label className="field">
-          <span>利用店舗</span>
-          <input defaultValue={profile.store ?? ''} placeholder="例: FIT365 ○○店" onBlur={(e) => setProfile({ store: e.target.value || undefined })} />
-        </label>
       </div>
 
       <div className="section-title">トレーニング</div>
@@ -92,16 +88,16 @@ export function Settings({ nav }: { nav: Nav }) {
           <div className={`chip ${prefs.sound ? 'on' : ''}`} style={{ display: 'grid', placeItems: 'center' }}>{prefs.sound ? 'ON' : 'OFF'}</div>
         </button>
         <div className="tiny dim">
-          全セットで上限回数に届いたら次回の重量を1段階上げます（ダブルプログレッション）。
+          最後のセットの「余力（あと何回できたか）」と回数から、次回のおすすめ重量を決めます。余力2〜3回が目安です。
           {prefs.repMin !== DEFAULT_PREFS.repMin || prefs.repMax !== DEFAULT_PREFS.repMax ? '' : ' 筋肥大目的の標準は8〜12回です。'}
         </div>
       </div>
 
-      <div className="section-title">マシン</div>
+      <div className="section-title">ジム・マシン</div>
       <button className="card row" style={{ width: '100%', textAlign: 'left' }} onClick={nav.openMachines}>
         <div className="grow">
-          <div className="bold">マシン管理</div>
-          <div className="small muted">{machineCount ?? 0}台登録 ・ 重量刻み・シート位置など</div>
+          <div className="bold">ジムとマシンの管理</div>
+          <div className="small muted">{gymCount ?? 0}ジム・{machineCount ?? 0}台 ・ 重量刻み・選択できる重量・シート位置など</div>
         </div>
         {Icon.chevron}
       </button>
@@ -127,6 +123,9 @@ export function Settings({ nav }: { nav: Nav }) {
           バックアップから復元
           <input type="file" accept="application/json,.json" hidden onChange={(e) => e.target.files?.[0] && onRestore(e.target.files[0])} />
         </label>
+        <button className="btn block" onClick={nav.openImport}>
+          記録の取り込み（ChatGPT等で作った記録）
+        </button>
         <button className="btn block" onClick={() => exportCSV()}>
           セット記録をCSVで出力
         </button>
