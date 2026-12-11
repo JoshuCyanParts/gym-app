@@ -7,6 +7,7 @@ import { Sheet, toast } from '../components/ui';
 import { daysBetween, fmtKg, fmtShortDate } from '../format';
 import { backupNow } from '../logic/backup';
 import { startSession, suggestExerciseIds } from '../logic/workout';
+import { greeting } from '../logic/greeting';
 
 export const CONDITIONS = [
   { v: 1, label: '最悪' },
@@ -49,7 +50,7 @@ export function Home({ nav }: { nav: Nav }) {
     <div className="page">
       <div className="muted small bold" style={{ marginTop: 8 }}>{fmtShortDate(now)}</div>
       <div className="page-title" style={{ marginTop: 0 }}>
-        {active ? 'トレーニング中' : last ? (daysBetween(last.startedAt, now) === 0 ? 'おつかれさま！' : '今日もいこう') : 'ようこそ'}
+        <Greeting active={!!active} daysSince={last ? daysBetween(last.startedAt, now) : undefined} remainingKg={latest && goal !== undefined ? latest.weight - goal : undefined} />
       </div>
 
       {active ? (
@@ -134,6 +135,16 @@ export function Home({ nav }: { nav: Nav }) {
       {starting && <StartSheet onClose={() => setStarting(false)} onStarted={(id) => nav.openSession(id)} />}
     </div>
   );
+}
+
+/** 開くたびに変わる見出し（表示中は固定。状況が変わったときだけ選び直す） */
+function Greeting(props: { active: boolean; daysSince?: number; remainingKg?: number }) {
+  const key = `${props.active}|${props.daysSince === 0 ? 0 : props.daysSince === undefined ? 'n' : props.daysSince >= 14 ? 'c' : 'x'}`;
+  const [state, setState] = useState<{ key: string; text: string } | null>(null);
+  useEffect(() => {
+    if (state?.key !== key) setState({ key, text: greeting({ hour: new Date().getHours(), ...props }) });
+  }, [key]); // eslint-disable-line react-hooks/exhaustive-deps
+  return <>{state?.text ?? '\u00a0'}</>;
 }
 
 function StartSheet(props: { onClose: () => void; onStarted: (id: string) => void }) {
