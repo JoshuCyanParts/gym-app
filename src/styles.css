@@ -259,3 +259,15 @@ button.set-idx { height: 56px; }
 .rir { min-width: 0; padding: 0 2px; font-size: 12px; }
 .note-input { margin-top: 10px; padding: 10px 12px; font-size: 16px; background: var(--bg2); }
 .mono { font-family: ui-monospace, Menlo, monospace; font-size: 13px; }
+
+/* iOS Safari: 日付・時刻入力が枠からはみ出す対策 */
+.grid2 > * { min-width: 0; }
+input[type='date'], input[type='time'] {
+  -webkit-appearance: none;
+  appearance: none;
+  display: block;
+  min-width: 0;
+  max-width: 100%;
+  min-height: 48px;
+}
+input::-webkit-date-and-time-value { text-align: left; }
