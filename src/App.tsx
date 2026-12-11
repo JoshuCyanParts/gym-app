@@ -53,6 +53,11 @@ export function App() {
     window.scrollTo(0, 0);
   }, [tab, view]);
 
+  useEffect(() => {
+    // 初回設定前（記録中のデータがない）なら新しいバージョンをすぐ適用
+    if (needRefresh && onboarded === false) void updateServiceWorker(true);
+  }, [needRefresh, onboarded, updateServiceWorker]);
+
   if (!ready || onboarded === undefined) return null;
   if (!onboarded) return <Onboarding />;
 

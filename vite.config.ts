@@ -14,7 +14,7 @@ export default defineConfig({
     react(),
     VitePWA({
       registerType: 'prompt',
-      includeAssets: ['favicon-64.png', 'apple-touch-icon.png'],
+      includeAssets: ['favicon-64.png'],
       manifest: {
         name: '筋トレ',
         short_name: '筋トレ',
@@ -34,6 +34,8 @@ export default defineConfig({
       },
       workbox: {
         globPatterns: ['**/*.{js,css,html,svg,png,woff2}'],
+        // ホーム画面アイコンはキャッシュせず常に最新を取得（Safariが古いアイコンを使うのを防ぐ）
+        globIgnores: ['**/apple-touch-icon*.png'],
         navigateFallback: 'index.html',
       },
     }),
