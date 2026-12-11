@@ -1,4 +1,4 @@
-# IRON LOG（gym-app）
+# 筋トレ（gym-app）
 
 自分専用の筋トレ管理・トレーニング支援 PWA（iPhone 向け）。
 

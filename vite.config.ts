@@ -14,10 +14,10 @@ export default defineConfig({
     react(),
     VitePWA({
       registerType: 'prompt',
-      includeAssets: ['icon.svg', 'apple-touch-icon.png'],
+      includeAssets: ['favicon-64.png', 'apple-touch-icon.png'],
       manifest: {
-        name: 'IRON LOG',
-        short_name: 'IRON LOG',
+        name: '筋トレ',
+        short_name: '筋トレ',
         description: '自分専用の筋トレ管理・トレーニング支援アプリ',
         lang: 'ja',
         start_url: base,

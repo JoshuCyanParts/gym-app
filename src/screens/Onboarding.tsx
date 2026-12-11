@@ -63,7 +63,7 @@ export function Onboarding() {
   return (
     <div className="page" style={{ paddingBottom: 48 }}>
       <div className="hero" style={{ marginTop: 16 }}>
-        <div className="tiny bold muted" style={{ letterSpacing: '.2em' }}>IRON LOG</div>
+        <img src={`${import.meta.env.BASE_URL}icon-192.png`} alt="" width={72} height={72} style={{ borderRadius: 18, display: 'block' }} />
         <div className="big-num" style={{ fontSize: 30, marginTop: 6 }}>はじめましょう</div>
         <p className="muted small" style={{ marginBottom: 0 }}>
           あなた専用のトレーニング記録とパーソナルトレーナー。データはこの端末の中だけに保存されます。

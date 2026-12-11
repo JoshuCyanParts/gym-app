@@ -136,7 +136,10 @@ export function Settings({ nav }: { nav: Nav }) {
         <button className="btn danger block" onClick={resetAll}>
           すべてのデータを削除
         </button>
-        <div className="tiny dim center" style={{ marginTop: 12 }}>IRON LOG v{__APP_VERSION__}</div>
+        <div className="row" style={{ justifyContent: 'center', marginTop: 14, gap: 10 }}>
+          <img src={`${import.meta.env.BASE_URL}icon-192.png`} alt="" width={36} height={36} style={{ borderRadius: 9 }} />
+          <span className="tiny dim">筋トレ v{__APP_VERSION__}</span>
+        </div>
       </div>
     </div>
   );
