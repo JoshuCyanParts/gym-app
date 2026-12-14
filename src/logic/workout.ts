@@ -250,7 +250,7 @@ export async function addSet(entryId: string) {
     plannedWeight: last?.plannedWeight,
     plannedReps: last?.plannedReps,
     weight: last?.weight ?? last?.plannedWeight,
-    reps: last?.done ? last.reps : undefined,
+    reps: last?.reps,
     minutes: last?.minutes,
     unit: unitOf(machine),
     done: false,
@@ -293,4 +293,62 @@ export function weightCandidates(machine: Machine | undefined, current: number |
   for (const u of used) if (!list.some((x) => Math.abs(x - u) < 1e-6)) list.push(u);
   if (current !== undefined && !list.some((x) => Math.abs(x - current) < 1e-6)) list.push(current);
   return list.sort((a, b) => a - b);
+}
+
+/* ---------- まとめ入力（内部はセット単位で保存） ---------- */
+
+/** 未完了セットの重量・回数をまとめて変更（完了済みセットは変更しない） */
+export async function setBulk(entryId: string, patch: { weight?: number; reps?: number }) {
+  const sets = await db.sets.where('entryId').equals(entryId).toArray();
+  await db.transaction('rw', db.sets, async () => {
+    for (const s of sets) if (!s.done) await db.sets.update(s.id, patch);
+  });
+}
+
+/** 予定セット数を変更（増やす時は直前のセットをコピー、減らす時は未完了セットを後ろから削除） */
+export async function setPlannedCount(entryId: string, n: number) {
+  const sets = (await db.sets.where('entryId').equals(entryId).toArray()).sort((a, b) => a.index - b.index);
+  const done = sets.filter((s) => s.done).length;
+  const target = Math.max(n, done, 1);
+  if (target > sets.length) {
+    for (let i = sets.length; i < target; i++) await addSet(entryId);
+  } else if (target < sets.length) {
+    const removable = sets.filter((s) => !s.done).reverse().slice(0, sets.length - target);
+    await db.sets.bulkDelete(removable.map((s) => s.id));
+  }
+}
+
+/** 次の未完了セットを完了にする。完了したセットを返す */
+export async function completeNextSet(entryId: string): Promise<SetRecord | undefined> {
+  const sets = (await db.sets.where('entryId').equals(entryId).toArray()).sort((a, b) => a.index - b.index);
+  const next = sets.find((s) => !s.done);
+  if (!next) return undefined;
+  const patch: Partial<SetRecord> = { done: true, doneAt: Date.now() };
+  if (next.minutes === undefined && next.reps === undefined) patch.reps = next.plannedReps;
+  await db.sets.update(next.id, patch);
+  return { ...next, ...patch };
+}
+
+export async function setDone(setId: string, done: boolean) {
+  const s = await db.sets.get(setId);
+  if (!s) return;
+  if (!done) return db.sets.update(setId, { done: false, doneAt: undefined });
+  const patch: Partial<SetRecord> = { done: true, doneAt: Date.now() };
+  if (s.minutes === undefined && s.reps === undefined) patch.reps = s.plannedReps;
+  return db.sets.update(setId, patch);
+}
+
+/** 前回の実績を短く表示（例: 31.5kg×12回×3セット / 25〜31.5kg×12回×2セット） */
+export function summarizeSets(sets: SetRecord[], unit = 'kg'): string {
+  const work = sets.filter((s) => !s.warmup);
+  if (!work.length) return '';
+  if (work.every((s) => s.minutes !== undefined)) return work.map((s) => `${s.minutes}分`).join(' / ');
+  const ws = work.map((s) => s.weight).filter((w): w is number => w !== undefined);
+  const rs = work.map((s) => s.reps).filter((r): r is number => r !== undefined);
+  const range = (a: number[], f = (x: number) => `${Math.round(x * 100) / 100}`) => {
+    if (!a.length) return '?';
+    const mn = Math.min(...a), mx = Math.max(...a);
+    return mn === mx ? f(mn) : `${f(mn)}〜${f(mx)}`;
+  };
+  return `${range(ws)}${unit}×${range(rs)}回×${work.length}セット`;
 }

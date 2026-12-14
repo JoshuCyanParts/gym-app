@@ -47,6 +47,8 @@ export interface Machine {
   maxWeight?: number;
   seatNotes?: string;
   notes?: string;
+  /** 参考画像（端末内のみ。縮小したJPEGのdata URL） */
+  image?: string;
   active: boolean;
   createdAt: number;
 }
@@ -69,6 +71,8 @@ export interface Session {
   condition?: number;
   /** 利用可能時間(分) */
   availableMinutes?: number;
+  /** 終了時の疲労感 1(余裕)〜4(限界) */
+  fatigue?: number;
   notes?: string;
 }
 
@@ -112,6 +116,9 @@ export interface SetRecord {
   /** 有酸素運動の時間(分)・距離(km) */
   minutes?: number;
   distanceKm?: number;
+  /** 有酸素運動の速度(km/h)・傾斜(%) */
+  speedKmh?: number;
+  incline?: number;
 }
 
 export interface BodyWeight {

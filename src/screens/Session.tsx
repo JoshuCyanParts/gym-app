@@ -1,15 +1,17 @@
 import { useLiveQuery } from 'dexie-react-hooks';
 import { useEffect, useMemo, useState } from 'react';
-import { BODY_PART_LABEL, db, unitOf, type BodyPart, type Entry, type Exercise, type Machine, type Prefs, type Session, type SetRecord } from '../db';
+import { BODY_PART_LABEL, db, uid, unitOf, type BodyPart, type Entry, type Exercise, type Machine, type Prefs, type Session, type SetRecord } from '../db';
 import type { Nav } from '../App';
 import { Icon, Sheet, Stepper, TopBar, toast } from '../components/ui';
 import { Illust } from '../components/Illust';
+import { Thumb } from '../components/Thumb';
 import { MachineForm } from '../components/MachineForm';
-import { fmtKg, fmtShortDate, fmtTime } from '../format';
+import { fmtKg, fmtShortDate, fmtTime, isoDay } from '../format';
 import { DECISION_LABEL, rirLabel } from '../logic/progression';
 import {
   addEntry,
   addSet,
+  completeNextSet,
   deleteEntry,
   deleteSession,
   ENTRY_STATE_LABEL,
@@ -19,11 +21,15 @@ import {
   machineForExercise,
   moveEntry,
   recommendFor,
+  setBulk,
+  setDone,
+  setPlannedCount,
   substituteEntry,
-  volume,
+  summarizeSets,
   weightCandidates,
   type EntryState,
 } from '../logic/workout';
+import { FATIGUE, summarize, summaryText, type SummaryEntry } from '../logic/summary';
 import { setTimerSound, startRest, stopRest } from '../logic/timer';
 import { CONDITIONS } from './Home';
 
@@ -48,30 +54,17 @@ export function SessionScreen({ id, nav }: { id: string; nav: Nav }) {
   const exercises = useLiveQuery(() => db.exercises.toArray(), []);
   const gyms = useLiveQuery(() => db.gyms.toArray(), []);
   const prefs = useLiveQuery(() => getPrefs(), []);
-  const [open, setOpen] = useState<Set<string> | undefined>(undefined);
-  const toggle = (eid: string, on?: boolean) =>
-    setOpen((o) => {
-      const n = new Set(o);
-      if (on ?? !n.has(eid)) n.add(eid);
-      else n.delete(eid);
-      return n;
-    });
+  const day = session ? isoDay(session.startedAt) : '';
+  const bodyWeight = useLiveQuery(() => (day ? db.bodyWeights.where('date').equals(day).first() : undefined), [day]);
   const [adding, setAdding] = useState(false);
   const [menuFor, setMenuFor] = useState<Entry | null>(null);
   const [substituting, setSubstituting] = useState<Entry | null>(null);
   const [gymPick, setGymPick] = useState(false);
+  const [finishing, setFinishing] = useState(false);
 
   useEffect(() => {
     if (prefs) setTimerSound(prefs.sound);
   }, [prefs]);
-
-  // 最初の未完了種目を開く
-  useEffect(() => {
-    if (open !== undefined || !entries || !sets) return;
-    const first = entries.find((e) => !e.status && sets.some((s) => s.entryId === e.id && !s.done));
-    const id0 = first?.id ?? entries[0]?.id;
-    setOpen(new Set(id0 ? [id0] : []));
-  }, [entries, sets, open]);
 
   const mMap = useMemo(() => new Map(machines?.map((m) => [m.id, m])), [machines]);
   const xMap = useMemo(() => new Map(exercises?.map((x) => [x.id, x])), [exercises]);
@@ -84,20 +77,21 @@ export function SessionScreen({ id, nav }: { id: string; nav: Nav }) {
 
   const isActive = session.status === 'active';
   const doneSets = sets.filter((s) => s.done);
-  const vol = volume(sets);
   const gym = gyms?.find((g) => g.id === session.gymId);
   const states = entries.map((e) => entryState(e, sets.filter((s) => s.entryId === e.id), isActive));
-  const finishedEntries = states.filter((s) => s === 'done' || s === 'skipped' || s === 'aborted' || s === 'partial').length;
+  const finishedEntries = states.filter((s) => s === 'done').length;
 
-  async function finish() {
-    const pending = states.filter((s) => s === 'pending').length;
-    const msg = pending ? `未実施の種目が${pending}件あります。トレーニングを終了しますか？\n（未実施の予定は実績に含まれません）` : 'トレーニングを終了しますか？';
-    if (!confirm(msg)) return;
-    await db.sessions.update(id, { status: 'done', endedAt: Date.now() });
-    stopRest();
-    toast(`おつかれさま！ ${doneSets.length}セット・${Math.round(vol).toLocaleString()}kg`);
-    nav.back();
-  }
+  const items: SummaryEntry[] = entries.map((e) => {
+    const m = mMap.get(e.machineId);
+    return {
+      entry: e,
+      name: m?.name ?? '?',
+      plannedName: e.plannedName ?? (e.plannedMachineId ? mMap.get(e.plannedMachineId)?.name : undefined),
+      cardio: xMap.get(m?.exerciseId ?? '')?.kind === 'cardio',
+      unit: unitOf(m),
+      sets: sets.filter((s) => s.entryId === e.id).sort((a, b) => a.index - b.index),
+    };
+  });
 
   async function remove() {
     if (!confirm('このトレーニング記録を削除しますか？この操作は元に戻せません。')) return;
@@ -109,9 +103,16 @@ export function SessionScreen({ id, nav }: { id: string; nav: Nav }) {
     if (status) {
       const reason = prompt(status === 'skipped' ? 'スキップの理由（空欄可）' : '中止の理由（空欄可）', '') ?? undefined;
       await db.entries.update(e.id, { status, changeReason: reason || e.changeReason });
-      toggle(e.id, false);
     } else await db.entries.update(e.id, { status: undefined });
     setMenuFor(null);
+  }
+
+  async function saveBodyWeight(v?: number) {
+    if (v === undefined) return;
+    if (v < 20 || v > 400) return toast('体重の値を確認してください');
+    if (bodyWeight) await db.bodyWeights.update(bodyWeight.id, { weight: v });
+    else await db.bodyWeights.add({ id: uid(), date: day, weight: v, place: gym?.name, createdAt: Date.now() });
+    toast('体重を記録しました');
   }
 
   return (
@@ -125,34 +126,38 @@ export function SessionScreen({ id, nav }: { id: string; nav: Nav }) {
           </button>
         }
       />
-      <div className="page" style={{ paddingTop: 12 }}>
-        <div className="card">
+      <div className="page session-page">
+        <div className="card session-head">
           <div className="row between">
-            <button className="row small bold" style={{ color: 'var(--accent)' }} onClick={() => setGymPick(true)}>
+            <button className="row small bold ellipsis" style={{ color: 'var(--accent)', maxWidth: '62%' }} onClick={() => setGymPick(true)}>
               📍 {gym?.name ?? 'ジム未設定'}
             </button>
-            <div className="small muted">
-              {session.timeUnknown ? '時刻不明' : `${fmtTime(session.startedAt)}〜${session.endedAt ? fmtTime(session.endedAt) : ''}`}
-            </div>
+            <div className="small muted">{session.timeUnknown ? '時刻不明' : `${fmtTime(session.startedAt)}〜${session.endedAt ? fmtTime(session.endedAt) : ''}`}</div>
           </div>
-          <div className="row between" style={{ marginTop: 10 }}>
-            <div className="small muted">
-              種目 <b className="num" style={{ color: 'var(--text)' }}>{finishedEntries}/{entries.length}</b>
-              {'　'}セット <b className="num" style={{ color: 'var(--text)' }}>{doneSets.length}/{sets.length}</b>
-            </div>
-            <div className="small muted">
-              総負荷 <b className="num" style={{ color: 'var(--text)' }}>{Math.round(vol).toLocaleString()}</b>kg
+          <div className="head-grid">
+            <label className="bw-field">
+              <span className="tiny muted">今日の体重</span>
+              <span className="row" style={{ gap: 4 }}>
+                <BodyWeightInput value={bodyWeight?.weight} onSave={saveBodyWeight} />
+                <span className="tiny muted">kg</span>
+              </span>
+            </label>
+            <div>
+              <div className="tiny muted">完了</div>
+              <div className="bold num">
+                {finishedEntries}/{entries.length}<span className="tiny muted">種目</span>　{doneSets.length}/{sets.length}
+                <span className="tiny muted">セット</span>
+              </div>
             </div>
           </div>
           <div className="progress" style={{ marginTop: 8 }}>
             <div style={{ width: `${sets.length ? (doneSets.length / sets.length) * 100 : 0}%` }} />
           </div>
-          <div className="chips" style={{ marginTop: 10 }}>
+          <div className="chips cond-chips">
             {CONDITIONS.map((c) => (
               <button
                 key={c.v}
                 className={`chip ${session.condition === c.v ? 'on' : ''}`}
-                style={{ minHeight: 30, padding: '0 10px', fontSize: 12 }}
                 onClick={() => db.sessions.update(session.id, { condition: session.condition === c.v ? undefined : c.v })}
               >
                 {c.label}
@@ -163,35 +168,32 @@ export function SessionScreen({ id, nav }: { id: string; nav: Nav }) {
 
         {entries.length === 0 && <div className="empty">「＋ 種目」から追加しましょう</div>}
 
-        <div className="stack" style={{ marginTop: 12 }}>
+        <div className="stack" style={{ marginTop: 10 }}>
           {entries.map((e, i) => {
             const machine = mMap.get(e.machineId);
             return (
               <EntryCard
                 key={e.id}
-                index={i}
                 entry={e}
                 state={states[i]}
                 session={session}
                 machine={machine}
                 exercise={xMap.get(machine?.exerciseId ?? '')}
-                plannedLabel={e.plannedName ?? (e.plannedMachineId ? mMap.get(e.plannedMachineId)?.name : undefined)}
-                sets={sets.filter((s) => s.entryId === e.id).sort((a, b) => a.index - b.index)}
+                plannedLabel={items[i].plannedName}
+                sets={items[i].sets}
                 prefs={prefs}
-                open={!!open?.has(e.id)}
-                onToggle={() => toggle(e.id)}
                 onMenu={() => setMenuFor(e)}
                 onEntryDone={() => {
-                  // 完了した種目は余力入力のため開いたまま、次の種目も開く
+                  // 次の未完了の種目へスクロール
                   const next = entries.slice(i + 1).find((x) => !x.status && sets.some((s) => s.entryId === x.id && !s.done));
-                  if (next) toggle(next.id, true);
+                  if (next) setTimeout(() => document.getElementById(`entry-${next.id}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 350);
                 }}
               />
             );
           })}
         </div>
 
-        <label className="field" style={{ marginTop: 20 }}>
+        <label className="field" style={{ marginTop: 16 }}>
           <span>今日のメモ</span>
           <textarea
             defaultValue={session.notes ?? ''}
@@ -201,31 +203,39 @@ export function SessionScreen({ id, nav }: { id: string; nav: Nav }) {
         </label>
       </div>
 
-      <div className="bottom-actions">
+      <div className="bottom-actions compact">
         <div className="inner">
-          <button className="btn lg grow" onClick={() => setAdding(true)}>
+          <button className="btn grow" onClick={() => setAdding(true)}>
             ＋ 種目
           </button>
-          {isActive ? (
-            <button className="btn primary lg grow" onClick={finish}>
-              終了する
-            </button>
-          ) : (
-            <button className="btn primary lg grow" onClick={nav.back}>
-              閉じる
-            </button>
-          )}
+          <button className="btn primary grow" onClick={() => setFinishing(true)}>
+            {isActive ? '終了する' : 'まとめ・コピー'}
+          </button>
         </div>
       </div>
 
+      {finishing && (
+        <FinishSheet
+          session={session}
+          gymName={gym?.name}
+          items={items}
+          bodyWeight={bodyWeight?.weight}
+          onClose={() => setFinishing(false)}
+          onFinished={() => {
+            setFinishing(false);
+            stopRest();
+            nav.back();
+          }}
+        />
+      )}
       {adding && (
         <AddEntrySheet
           session={session}
           used={entries.map((e) => e.machineId)}
           onClose={() => setAdding(false)}
           onAdded={(eid) => {
-            if (eid) toggle(eid, true);
             setAdding(false);
+            if (eid) setTimeout(() => document.getElementById(`entry-${eid}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 300);
           }}
         />
       )}
@@ -273,9 +283,8 @@ export function SessionScreen({ id, nav }: { id: string; nav: Nav }) {
           entry={substituting}
           session={session}
           onClose={() => setSubstituting(null)}
-          onDone={(eid) => {
+          onDone={() => {
             setSubstituting(null);
-            if (eid) toggle(eid, true);
             toast('変更しました（元の予定は記録に残ります）');
           }}
         />
@@ -302,6 +311,27 @@ export function SessionScreen({ id, nav }: { id: string; nav: Nav }) {
   );
 }
 
+function BodyWeightInput(props: { value?: number; onSave: (v?: number) => void }) {
+  const [text, setText] = useState(props.value === undefined ? '' : String(props.value));
+  useEffect(() => {
+    setText(props.value === undefined ? '' : String(props.value));
+  }, [props.value]);
+  return (
+    <input
+      className="bw-input num"
+      inputMode="decimal"
+      placeholder="未入力"
+      value={text}
+      onChange={(e) => setText(e.target.value)}
+      onBlur={() => {
+        const n = Number(text.replace(/[０-９．]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xfee0)));
+        if (text.trim() && Number.isFinite(n) && n !== props.value) props.onSave(n);
+      }}
+      onKeyDown={(e) => e.key === 'Enter' && (e.target as HTMLInputElement).blur()}
+    />
+  );
+}
+
 const STATE_BADGE: Record<EntryState, string> = {
   pending: '',
   active: 'keep',
@@ -311,8 +341,30 @@ const STATE_BADGE: Record<EntryState, string> = {
   aborted: 'decrease',
 };
 
+/** 小さな − 値 + 入力（回数・セット数・分） */
+function Mini(props: { label: string; value?: number; suffix: string; min?: number; onChange: (v: number) => void; disabled?: boolean }) {
+  const v = props.value;
+  const min = props.min ?? 0;
+  return (
+    <div className="mini">
+      <div className="mini-label">{props.label}</div>
+      <div className="mini-row">
+        <button aria-label={`${props.label}を減らす`} disabled={props.disabled || v === undefined || v <= min} onClick={() => props.onChange(Math.max(min, (v ?? min) - 1))}>
+          −
+        </button>
+        <div className="mini-val num">
+          {v ?? '—'}
+          <span className="tiny muted">{props.suffix}</span>
+        </div>
+        <button aria-label={`${props.label}を増やす`} disabled={props.disabled} onClick={() => props.onChange((v ?? min) + 1)}>
+          ＋
+        </button>
+      </div>
+    </div>
+  );
+}
+
 function EntryCard(props: {
-  index: number;
   entry: Entry;
   state: EntryState;
   session: Session;
@@ -321,13 +373,13 @@ function EntryCard(props: {
   plannedLabel?: string;
   sets: SetRecord[];
   prefs: Prefs;
-  open: boolean;
-  onToggle: () => void;
   onMenu: () => void;
   onEntryDone: () => void;
 }) {
   const { machine, sets, prefs, session, entry, state, exercise } = props;
-  const [weightFor, setWeightFor] = useState<SetRecord | null>(null);
+  const [detail, setDetail] = useState(false);
+  const [showReason, setShowReason] = useState(false);
+  const [weightFor, setWeightFor] = useState<SetRecord | 'bulk' | null>(null);
   const rec = useLiveQuery(
     () => (machine ? recommendFor(machine, session.startedAt, prefs, session.condition, session.id) : undefined),
     [machine, session.startedAt, session.condition, session.id, prefs],
@@ -337,125 +389,195 @@ function EntryCard(props: {
     [machine?.id],
   );
   const cardio = exercise?.kind === 'cardio';
-  const done = sets.filter((s) => s.done).length;
+  const doneSets = sets.filter((s) => s.done);
+  const pending = sets.filter((s) => !s.done);
   const unit = unitOf(machine);
   const closed = state === 'skipped' || state === 'aborted';
+  const complete = sets.length > 0 && pending.length === 0;
 
-  async function update(s: SetRecord, patch: Partial<SetRecord>) {
-    await db.sets.update(s.id, patch);
-  }
+  // まとめ表示する値（未完了セット、なければ最後のセット）
+  const basis = pending.length ? pending : sets.slice(-1);
+  const weights = [...new Set(basis.map((s) => s.weight))];
+  const bulkWeight = weights.length === 1 ? weights[0] : undefined;
+  const mixedWeight = weights.length > 1;
+  const repsOf = (s: SetRecord) => s.reps ?? s.plannedReps;
+  const reps = [...new Set(basis.map(repsOf))];
+  const bulkReps = reps.length === 1 ? reps[0] : undefined;
+  const lastDone = [...doneSets].reverse().find((s) => !s.warmup);
 
-  async function toggleDone(s: SetRecord) {
-    if (s.done) return update(s, { done: false, doneAt: undefined });
-    const patch: Partial<SetRecord> = { done: true, doneAt: Date.now() };
-    if (!cardio && s.reps === undefined) patch.reps = s.plannedReps;
-    await update(s, patch);
-    // 次のセットに重量・回数を引き継ぐ（未変更の場合）
-    const next = sets.find((x) => x.index > s.index && !x.done);
-    if (next && !cardio) {
-      const p: Partial<SetRecord> = {};
-      if (next.weight === next.plannedWeight && s.weight !== undefined && next.weight !== s.weight) p.weight = s.weight;
-      const reps = s.reps ?? s.plannedReps;
-      if (next.reps === undefined && reps !== undefined && reps !== next.plannedReps) p.reps = reps;
-      if (Object.keys(p).length) await update(next, p);
-    }
-    const remaining = sets.filter((x) => !x.done && x.id !== s.id).length;
-    if (remaining === 0) props.onEntryDone();
+  async function afterComplete(remainingAfter: number) {
+    if (remainingAfter === 0) props.onEntryDone();
     if (!cardio) startRest(prefs.restSeconds);
   }
 
-  async function completeAll() {
-    const rest = sets.filter((s) => !s.done);
-    if (rest.length === 0) return;
-    if (!confirm(`残り${rest.length}セットを、表示中の${cardio ? '時間' : '重量・回数'}で完了にしますか？`)) return;
-    for (const s of rest) await update(s, { done: true, doneAt: Date.now(), reps: cardio ? undefined : s.reps ?? s.plannedReps });
+  async function completeNext() {
+    const s = await completeNextSet(entry.id);
+    if (s) await afterComplete(pending.length - 1);
+  }
+
+  async function togglePill(s: SetRecord) {
+    await setDone(s.id, !s.done);
+    if (!s.done) await afterComplete(pending.length - 1);
+  }
+
+  async function toggleAll() {
+    if (complete) {
+      if (!confirm('この種目のセットをすべて未完了に戻しますか？')) return;
+      for (const s of sets) await setDone(s.id, false);
+      return;
+    }
+    if (!confirm(`残り${pending.length}セットを、表示中の${cardio ? '時間' : '重量・回数'}で完了にしますか？`)) return;
+    for (const s of pending) await setDone(s.id, true);
     props.onEntryDone();
   }
 
   const last = rec?.history.lastSets ?? [];
-  const fmtSets = (list: SetRecord[], u = unit) =>
-    list.map((s) => (s.minutes !== undefined ? `${s.minutes}分` : `${fmtKg(s.weight)}${u}×${s.reps ?? '?'}${s.rir !== undefined ? `（余力${rirLabel(s.rir)}）` : ''}`)).join(' / ');
+  const lastSummary = summarizeSets(last, unit);
   const muscles = exercise ? [BODY_PART_LABEL[exercise.bodyPart], ...exercise.primaryMuscles].join('・') : '';
+  const nextIdx = pending[0] ? sets.indexOf(pending[0]) + 1 : undefined;
 
   return (
-    <div className={`card entry ${state === 'done' ? 'complete' : ''}`} style={{ opacity: closed ? 0.6 : 1 }}>
-      <div className="row" style={{ paddingRight: 10 }}>
-        <button className="entry-head grow" onClick={props.onToggle}>
-          <div className="illust-box">
-            <Illust exerciseId={machine?.exerciseId} size={52} />
+    <div id={`entry-${entry.id}`} className={`card entry2 ${complete ? 'complete' : ''} ${closed ? 'closed' : ''}`}>
+      <div className="e2-head">
+        <div className="illust-box">
+          <Thumb machine={machine} size={52} />
+        </div>
+        <div className="grow" style={{ minWidth: 0 }}>
+          <div className="entry-name ellipsis">{machine?.name ?? '（削除されたマシン）'}</div>
+          <div className="tiny muted ellipsis">{muscles}</div>
+          <div className="tiny e2-last ellipsis">
+            前回{rec?.history.lastDate ? `(${fmtShortDate(rec.history.lastDate)})` : ''}: <b className="num">{lastSummary || 'なし'}</b>
           </div>
-          <div className="grow" style={{ minWidth: 0 }}>
-            <div className="entry-name ellipsis">{machine?.name ?? '（削除されたマシン）'}</div>
-            <div className="tiny muted ellipsis">{muscles}</div>
-            <div className="row" style={{ gap: 6, marginTop: 4, flexWrap: 'wrap' }}>
-              {state !== 'pending' && <span className={`badge ${STATE_BADGE[state]}`}>{ENTRY_STATE_LABEL[state]}</span>}
-              {rec && !cardio && !closed && state !== 'done' && <span className={`badge ${rec.decision}`}>{DECISION_LABEL[rec.decision]}</span>}
-              <span className="tiny dim num">{done}/{sets.length}セット</span>
-            </div>
-          </div>
-        </button>
+        </div>
         <div className="col-center">
-          <button className={`check sm ${state === 'done' ? 'on' : ''}`} aria-label="この種目を完了" onClick={completeAll} disabled={closed}>
+          <button className={`check sm ${complete ? 'on' : ''}`} aria-label="この種目を完了" onClick={toggleAll} disabled={closed || sets.length === 0}>
             {Icon.check}
           </button>
-          <button className="btn ghost" aria-label="メニュー" onClick={props.onMenu} style={{ color: 'var(--sub)', fontSize: 20, minHeight: 28 }}>
+          <button className="btn ghost" aria-label="メニュー" onClick={props.onMenu} style={{ color: 'var(--sub)', fontSize: 20, minHeight: 26 }}>
             ⋯
           </button>
         </div>
       </div>
 
-      {(isSubstituted(entry) || entry.changeReason) && (
-        <div className="tiny" style={{ padding: '0 14px 8px', color: 'var(--down)' }}>
+      {(isSubstituted(entry) || entry.changeReason || closed) && (
+        <div className="tiny e2-note">
+          {closed && <span className={`badge ${STATE_BADGE[state]}`} style={{ marginRight: 6 }}>{ENTRY_STATE_LABEL[state]}</span>}
           {isSubstituted(entry) && props.plannedLabel ? `予定: ${props.plannedLabel} → 変更` : ''}
           {entry.changeReason ? `（理由: ${entry.changeReason}）` : ''}
         </div>
       )}
 
-      {props.open && !closed && (
-        <div className="entry-body">
-          <div className="rec">
-            <div>
-              前回{rec?.history.lastDate ? `（${fmtShortDate(rec.history.lastDate)}）` : ''}: <b className="num">{last.length ? fmtSets(last) : 'なし'}</b>
-            </div>
-            {rec && !cardio && (
-              <div style={{ marginTop: 4 }}>
-                今回のおすすめ:{' '}
-                <b className="num">
-                  {rec.weight !== undefined ? `${fmtKg(rec.weight)}${unit}` : '—'} × {rec.reps}回{rec.sets ? ` × ${rec.sets}セット` : ''}
-                </b>
-                <div className="tiny" style={{ marginTop: 2 }}>{rec.reason}</div>
+      {!closed && !cardio && (
+        <>
+          <div className="e2-inputs">
+            <button className="w-cell" onClick={() => setWeightFor('bulk')} disabled={complete}>
+              <div className="mini-label">重量</div>
+              <div className="w-val num">
+                {mixedWeight ? '個別' : bulkWeight !== undefined ? fmtKg(bulkWeight) : '—'}
+                <span className="tiny muted">{mixedWeight ? '' : unit}</span>
               </div>
-            )}
-            {rec?.reference && (
-              <div className="tiny" style={{ marginTop: 6, color: 'var(--dim)' }}>
-                参考（別マシン: {rec.reference.machine.name}
-                {rec.reference.gymName ? `・${rec.reference.gymName}` : ''} {fmtShortDate(rec.reference.date)}）: {fmtSets(rec.reference.sets, unitOf(rec.reference.machine))}
-                <br />
-                ※マシンが違うと重さの感じ方も変わるため、おすすめ重量には使っていません
-              </div>
-            )}
-            {machine?.seatNotes && <div style={{ marginTop: 4 }}>シート: <b>{machine.seatNotes}</b></div>}
+            </button>
+            <Mini label="回数" value={bulkReps} suffix="回" min={1} disabled={complete} onChange={(v) => setBulk(entry.id, { reps: v })} />
+            <Mini label="セット" value={sets.length} suffix="" min={Math.max(1, doneSets.length)} onChange={(v) => setPlannedCount(entry.id, v)} />
           </div>
 
-          {cardio ? (
-            <>
-              <div className="set-head tiny dim">
-                <span />
-                <span className="center" style={{ gridColumn: 'span 2' }}>時間（分）</span>
-                <span className="center">完了</span>
-              </div>
-              {sets.map((s) => (
-                <div key={s.id} className={`set ${s.done ? 'done' : ''}`}>
-                  <div className="set-idx">{s.index + 1}</div>
-                  <div style={{ gridColumn: 'span 2' }}>
-                    <Stepper value={s.minutes} step={1} onChange={(v) => update(s, { minutes: v })} />
-                  </div>
-                  <button className={`check ${s.done ? 'on' : ''}`} aria-label="完了" onClick={() => toggleDone(s)}>
-                    {Icon.check}
-                  </button>
+          {rec && rec.decision !== 'calibrate' && !complete && (
+            <button className="e2-rec tiny" onClick={() => setShowReason((v) => !v)}>
+              <span className={`badge ${rec.decision}`}>{DECISION_LABEL[rec.decision]}</span>
+              <span>
+                おすすめ <b className="num">{rec.weight !== undefined ? `${fmtKg(rec.weight)}${unit}` : '—'}×{rec.reps}回{rec.sets ? `×${rec.sets}セット` : ''}</b>
+              </span>
+              <span className="dim">{showReason ? '▴' : 'ⓘ'}</span>
+            </button>
+          )}
+          {rec?.decision === 'calibrate' && !complete && (
+            <button className="e2-rec tiny" onClick={() => setShowReason((v) => !v)}>
+              <span className="badge calibrate">調整</span>
+              <span>前回の回数が未記録。前回重量から様子を見て調整</span>
+            </button>
+          )}
+          {showReason && rec && (
+            <div className="rec tiny" style={{ margin: '0 12px 8px' }}>
+              {rec.reason}
+              {rec.reference && (
+                <div style={{ marginTop: 4, color: 'var(--dim)' }}>
+                  参考（別マシン: {rec.reference.machine.name}
+                  {rec.reference.gymName ? `・${rec.reference.gymName}` : ''}）: {summarizeSets(rec.reference.sets, unitOf(rec.reference.machine))}
+                  ※マシンが違うため、おすすめには使っていません
                 </div>
+              )}
+              {machine?.seatNotes && <div style={{ marginTop: 4 }}>シート: {machine.seatNotes}</div>}
+            </div>
+          )}
+
+          <div className="e2-progress">
+            <div className="pills">
+              {sets.map((s, k) => (
+                <button key={s.id} className={`pill num ${s.done ? 'on' : ''} ${s.warmup ? 'warm' : ''}`} onClick={() => togglePill(s)} aria-label={`${k + 1}セット目`}>
+                  {s.done ? '✓' : s.warmup ? 'W' : k + 1}
+                </button>
               ))}
-            </>
+            </div>
+            <button className="btn primary done-btn" disabled={complete} onClick={completeNext}>
+              {complete ? '完了' : `${nextIdx}セット目 完了`}
+            </button>
+          </div>
+          <div className="tiny muted e2-count num">
+            {doneSets.length}/{sets.length}セット完了
+          </div>
+
+          {lastDone && (
+            <div className="rir-row compact">
+              <span className="lbl">余力</span>
+              {RIR_CHOICES.map(([v, label]) => (
+                <button key={v} className={`rir ${lastDone.rir === v ? 'on' : ''}`} onClick={() => db.sets.update(lastDone.id, { rir: lastDone.rir === v ? undefined : v })}>
+                  {label}
+                </button>
+              ))}
+            </div>
+          )}
+          {lastDone && <div className="tiny dim" style={{ padding: '0 12px 4px' }}>↑ {sets.indexOf(lastDone) + 1}セット目が終わった時点で、あと何回できそうだったか</div>}
+        </>
+      )}
+
+      {!closed && cardio && (
+        <div className="e2-cardio">
+          <Mini
+            label="時間"
+            value={(pending[0] ?? sets[sets.length - 1])?.minutes}
+            suffix="分"
+            min={1}
+            disabled={complete}
+            onChange={(v) => {
+              const s = pending[0];
+              if (s) void db.sets.update(s.id, { minutes: v });
+            }}
+          />
+          <button className={`btn ${complete ? '' : 'primary'} done-btn`} onClick={() => (complete ? toggleAll() : completeNext())}>
+            {complete ? '✓ 完了（取消）' : '完了'}
+          </button>
+        </div>
+      )}
+
+      {!closed && (
+        <button className="e2-detail-toggle tiny" onClick={() => setDetail((v) => !v)}>
+          {detail ? '▴ 閉じる' : cardio ? '▾ 距離・速度・メモ' : '▾ セットごとに編集・メモ'}
+        </button>
+      )}
+
+      {detail && !closed && (
+        <div className="entry-body">
+          {cardio ? (
+            sets.map((s) => (
+              <div key={s.id} className="cardio-detail">
+                <div className="tiny muted">{s.index + 1}回目{s.done ? '（完了）' : ''}</div>
+                <div className="grid3">
+                  <CardioField label="距離 km" value={s.distanceKm} onChange={(v) => db.sets.update(s.id, { distanceKm: v })} />
+                  <CardioField label="速度 km/h" value={s.speedKmh} onChange={(v) => db.sets.update(s.id, { speedKmh: v })} />
+                  <CardioField label="傾斜 %" value={s.incline} onChange={(v) => db.sets.update(s.id, { incline: v })} />
+                </div>
+              </div>
+            ))
           ) : (
             <>
               <div className="set-head tiny dim">
@@ -467,15 +589,15 @@ function EntryCard(props: {
               {sets.map((s) => (
                 <div key={s.id}>
                   <div className={`set ${s.done ? 'done' : ''} ${s.warmup ? 'warm' : ''}`}>
-                    <button className="set-idx" aria-label="ウォームアップ切替" onClick={() => update(s, { warmup: !s.warmup })}>
+                    <button className="set-idx" aria-label="ウォームアップ切替" onClick={() => db.sets.update(s.id, { warmup: !s.warmup })}>
                       {s.warmup ? 'W' : s.index + 1}
                     </button>
                     <button className="weight-btn num" onClick={() => setWeightFor(s)}>
                       {s.weight !== undefined ? fmtKg(s.weight) : '—'}
                       <span className="tiny dim">{unit}</span>
                     </button>
-                    <Stepper value={s.reps ?? (s.done ? undefined : s.plannedReps)} step={1} onChange={(v) => update(s, { reps: v })} />
-                    <button className={`check ${s.done ? 'on' : ''}`} aria-label="セット完了" onClick={() => toggleDone(s)}>
+                    <Stepper value={s.reps ?? (s.done ? undefined : s.plannedReps)} step={1} onChange={(v) => db.sets.update(s.id, { reps: v })} />
+                    <button className={`check ${s.done ? 'on' : ''}`} aria-label="セット完了" onClick={() => togglePill(s)}>
                       {Icon.check}
                     </button>
                   </div>
@@ -483,7 +605,7 @@ function EntryCard(props: {
                     <div className="rir-row">
                       <span className="lbl">余力</span>
                       {RIR_CHOICES.map(([v, label]) => (
-                        <button key={v} className={`rir ${s.rir === v ? 'on' : ''}`} onClick={() => update(s, { rir: s.rir === v ? undefined : v })}>
+                        <button key={v} className={`rir ${s.rir === v ? 'on' : ''}`} onClick={() => db.sets.update(s.id, { rir: s.rir === v ? undefined : v })}>
                           {label}
                         </button>
                       ))}
@@ -491,50 +613,42 @@ function EntryCard(props: {
                   )}
                 </div>
               ))}
+              <div className="row" style={{ marginTop: 8 }}>
+                <button className="btn sm grow" onClick={() => addSet(entry.id)}>＋ セット追加</button>
+              </div>
+              {last.length > 1 && (
+                <div className="tiny muted" style={{ marginTop: 8 }}>
+                  前回の詳細: {last.map((s) => `${fmtKg(s.weight)}${unit}×${s.reps ?? '?'}${s.rir !== undefined ? `(余力${rirLabel(s.rir)})` : ''}`).join(' / ')}
+                </div>
+              )}
+              <div className="tiny dim" style={{ marginTop: 6 }}>番号をタップするとウォームアップ（W）になり、集計から外れます。</div>
             </>
           )}
-          <div className="row" style={{ marginTop: 8 }}>
-            <button className="btn sm grow" onClick={() => addSet(entry.id)}>
-              ＋ セット追加
-            </button>
-            {sets.length > 0 && (
-              <button
-                className="btn sm"
-                onClick={() => {
-                  const lastSet = sets[sets.length - 1];
-                  if (lastSet.done && !confirm('完了済みのセットを削除しますか？')) return;
-                  void db.sets.delete(lastSet.id);
-                }}
-              >
-                − 最後のセット
-              </button>
-            )}
-          </div>
           <input
             className="note-input"
             defaultValue={entry.note ?? ''}
             placeholder="この種目のメモ（フォーム・痛みなど）"
             onBlur={(e) => db.entries.update(entry.id, { note: e.target.value || undefined })}
           />
-          {!cardio && (
-            <div className="tiny dim" style={{ marginTop: 8 }}>
-              余力＝セット終了時に「あと何回できたか」（限界＝もう1回もできない）。2〜3回が目安です。番号をタップするとウォームアップ（W）になります。
-              {!machine?.increment && !machine?.weightOptions?.length && ' 重量刻みが未設定です（設定 → マシン管理）。'}
-            </div>
-          )}
         </div>
       )}
 
       {weightFor && (
         <WeightSheet
-          set={weightFor}
-          unit={unit}
+          title={weightFor === 'bulk' ? `重量（${unit}・未完了の全セット）` : `${weightFor.index + 1}セット目の重量（${unit}）`}
+          value={weightFor === 'bulk' ? bulkWeight ?? pending[0]?.weight : weightFor.weight}
+          lastWeight={last.length ? Math.max(...last.map((s) => s.weight ?? 0)) || undefined : undefined}
+          recWeight={rec?.weight}
           step={machine?.increment ?? (unit === 'lb' ? 5 : prefs.fallbackIncrement)}
-          candidates={weightCandidates(machine, weightFor.weight, prefs.fallbackIncrement, usedWeights ?? [])}
+          candidates={weightCandidates(machine, weightFor === 'bulk' ? bulkWeight ?? pending[0]?.weight : weightFor.weight, prefs.fallbackIncrement, usedWeights ?? [])}
+          forwardOption={weightFor !== 'bulk'}
           onClose={() => setWeightFor(null)}
           onPick={async (w, forward) => {
-            await update(weightFor, { weight: w });
-            if (forward) for (const x of sets) if (x.index > weightFor.index && !x.done) await update(x, { weight: w });
+            if (weightFor === 'bulk') await setBulk(entry.id, { weight: w });
+            else {
+              await db.sets.update(weightFor.id, { weight: w });
+              if (forward) for (const x of sets) if (x.index > weightFor.index && !x.done) await db.sets.update(x.id, { weight: w });
+            }
             setWeightFor(null);
           }}
         />
@@ -543,19 +657,156 @@ function EntryCard(props: {
   );
 }
 
+function CardioField(props: { label: string; value?: number; onChange: (v?: number) => void }) {
+  return (
+    <label className="field">
+      <span className="tiny">{props.label}</span>
+      <input
+        className="num"
+        inputMode="decimal"
+        defaultValue={props.value ?? ''}
+        placeholder="—"
+        onBlur={(e) => {
+          const n = Number(e.target.value);
+          props.onChange(e.target.value.trim() && Number.isFinite(n) ? n : undefined);
+        }}
+      />
+    </label>
+  );
+}
+
+function FinishSheet(props: { session: Session; gymName?: string; items: SummaryEntry[]; bodyWeight?: number; onClose: () => void; onFinished: () => void }) {
+  const { session, items } = props;
+  const isActive = session.status === 'active';
+  const sm = summarize(session, items);
+  const pendingSets = sm.plannedSets - sm.doneSets;
+
+  async function finish() {
+    await db.sessions.update(session.id, { status: 'done', endedAt: Date.now() });
+    toast(`おつかれさま！ ${sm.doneSets}セット・${Math.round(sm.volume).toLocaleString()}kg`);
+    props.onFinished();
+  }
+
+  async function copy() {
+    const text = summaryText({ session, gymName: props.gymName, items, bodyWeight: props.bodyWeight });
+    try {
+      await navigator.clipboard.writeText(text);
+      toast('コピーしました。ChatGPT・Claudeに貼り付けて相談できます');
+    } catch {
+      alert(text);
+    }
+  }
+
+  return (
+    <Sheet title={isActive ? 'トレーニングを終了' : 'トレーニングのまとめ'} onClose={props.onClose}>
+      <div className="stats">
+        <div className="stat">
+          <div className="v num">{sm.doneEntries}/{sm.totalEntries}</div>
+          <div className="l">完了種目</div>
+        </div>
+        <div className="stat">
+          <div className="v num">{sm.doneSets}/{sm.plannedSets}</div>
+          <div className="l">完了セット</div>
+        </div>
+        <div className="stat">
+          <div className="v num">{sm.minutes ?? '—'}</div>
+          <div className="l">時間(分)</div>
+        </div>
+      </div>
+      <div className="tiny muted" style={{ margin: '8px 2px' }}>
+        総負荷 {Math.round(sm.volume).toLocaleString()}kg ・ 体重 {props.bodyWeight !== undefined ? `${fmtKg(props.bodyWeight)}kg` : '未入力'}
+      </div>
+      <div className="card" style={{ padding: '4px 12px' }}>
+        {items.map((i) => (
+          <div key={i.entry.id} className="sum-line">
+            <div className="small bold ellipsis">{i.name}</div>
+            <div className="tiny muted num">{entryLineShort(i)}</div>
+          </div>
+        ))}
+      </div>
+      {pendingSets > 0 && isActive && <div className="tiny" style={{ color: 'var(--down)', margin: '8px 2px' }}>未完了の{pendingSets}セットは実績に含まれません（予定として残ります）。</div>}
+      <div className="section-title">終わってみて疲労感は？</div>
+      <div className="chips">
+        {FATIGUE.map((f) => (
+          <button key={f.v} className={`chip ${session.fatigue === f.v ? 'on' : ''}`} onClick={() => db.sessions.update(session.id, { fatigue: session.fatigue === f.v ? undefined : f.v })}>
+            {f.label}
+          </button>
+        ))}
+      </div>
+      <label className="field" style={{ marginTop: 14 }}>
+        <span>感想・メモ</span>
+        <textarea defaultValue={session.notes ?? ''} placeholder="例: 種目を増やしたい、肩が少し痛い" onBlur={(e) => db.sessions.update(session.id, { notes: e.target.value || undefined })} />
+      </label>
+      <button className="btn block" style={{ marginTop: 14 }} onClick={copy}>
+        AI相談用にコピー
+      </button>
+      {isActive && (
+        <button className="btn primary lg block" style={{ marginTop: 10 }} onClick={finish}>
+          保存して終了
+        </button>
+      )}
+    </Sheet>
+  );
+}
+
+function entryLineShort(i: SummaryEntry) {
+  const st = entryState(i.entry, i.sets, false);
+  if (st === 'skipped') return 'スキップ';
+  const done = i.sets.filter((s) => s.done);
+  if (!done.length) return '未実施';
+  const base = summarizeSets(done, i.unit) || done.map((s) => `${s.minutes}分`).join('/');
+  return st === 'done' ? base : `${base}（${ENTRY_STATE_LABEL[st]}）`;
+}
+
 function WeightSheet(props: {
-  set: SetRecord;
-  unit: string;
+  title: string;
+  value?: number;
+  lastWeight?: number;
+  recWeight?: number;
   step: number;
   candidates: number[];
+  forwardOption: boolean;
   onClose: () => void;
   onPick: (w: number | undefined, forward: boolean) => void;
 }) {
-  const [w, setW] = useState<number | undefined>(props.set.weight);
+  const [w, setW] = useState<number | undefined>(props.value);
+  const [text, setText] = useState(props.value === undefined ? '' : String(props.value));
   const [forward, setForward] = useState(true);
+  const commitText = () => {
+    const n = Number(text.replace(/[０-９．]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xfee0)));
+    return text.trim() && Number.isFinite(n) && n >= 0 ? n : w;
+  };
   return (
-    <Sheet title={`${props.set.index + 1}セット目の重量（${props.unit}）`} onClose={props.onClose}>
-      <Stepper value={w} step={props.step} decimal onChange={setW} />
+    <Sheet title={props.title} onClose={props.onClose}>
+      <div className="row">
+        <input
+          className="w-input num"
+          inputMode="decimal"
+          value={text}
+          placeholder="重量を入力"
+          onFocus={(e) => e.target.select()}
+          onChange={(e) => {
+            setText(e.target.value);
+            const n = Number(e.target.value);
+            if (Number.isFinite(n)) setW(n);
+          }}
+        />
+        <button className="btn primary" style={{ minWidth: 88 }} onClick={() => props.onPick(commitText(), forward)}>
+          決定
+        </button>
+      </div>
+      <div className="row" style={{ marginTop: 10, flexWrap: 'wrap' }}>
+        {props.lastWeight !== undefined && (
+          <button className="chip" onClick={() => props.onPick(props.lastWeight, forward)}>
+            前回 {fmtKg(props.lastWeight)}
+          </button>
+        )}
+        {props.recWeight !== undefined && (
+          <button className="chip" onClick={() => props.onPick(props.recWeight, forward)}>
+            おすすめ {fmtKg(props.recWeight)}
+          </button>
+        )}
+      </div>
       <div className="weight-grid">
         {props.candidates.map((c) => (
           <button key={c} className={`chip num ${w !== undefined && Math.abs(c - w) < 1e-6 ? 'on' : ''}`} onClick={() => props.onPick(c, forward)}>
@@ -563,13 +814,36 @@ function WeightSheet(props: {
           </button>
         ))}
       </div>
-      <button className="list-item" onClick={() => setForward((v) => !v)}>
-        <div className="grow small">このあとの未完了セットにも反映</div>
-        <div className={`chip ${forward ? 'on' : ''}`} style={{ display: 'grid', placeItems: 'center' }}>{forward ? 'ON' : 'OFF'}</div>
-      </button>
-      <button className="btn primary lg block" style={{ marginTop: 12 }} onClick={() => props.onPick(w, forward)}>
-        決定
-      </button>
+      <div className="row" style={{ gap: 8 }}>
+        <span className="tiny dim">微調整</span>
+        <button
+          className="btn sm"
+          onClick={() => {
+            const v = Math.max(0, Math.round(((w ?? 0) - props.step) * 100) / 100);
+            setW(v);
+            setText(String(v));
+          }}
+        >
+          −{fmtKg(props.step)}
+        </button>
+        <button
+          className="btn sm"
+          onClick={() => {
+            const v = Math.round(((w ?? 0) + props.step) * 100) / 100;
+            setW(v);
+            setText(String(v));
+          }}
+        >
+          ＋{fmtKg(props.step)}
+        </button>
+      </div>
+      {props.forwardOption && (
+        <button className="list-item" onClick={() => setForward((v) => !v)}>
+          <div className="grow small">このあとの未完了セットにも反映</div>
+          <div className={`chip ${forward ? 'on' : ''}`} style={{ display: 'grid', placeItems: 'center' }}>{forward ? 'ON' : 'OFF'}</div>
+        </button>
+      )}
+      <div className="tiny dim" style={{ marginTop: 6 }}>完了済みのセットの重量は変わりません。</div>
     </Sheet>
   );
 }
@@ -581,7 +855,7 @@ function MachineList(props: { machines: Machine[]; exMap: Map<string, Exercise>;
         const x = props.exMap.get(m.exerciseId);
         return (
           <button key={m.id} className="list-item" onClick={() => props.onPick(m)}>
-            <Illust exerciseId={m.exerciseId} size={40} />
+            <Thumb machine={m} size={40} />
             <div className="grow">
               <div className="bold">{m.name}</div>
               <div className="tiny muted">

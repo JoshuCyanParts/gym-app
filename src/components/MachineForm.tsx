@@ -3,6 +3,7 @@ import { useState } from 'react';
 import { BODY_PART_LABEL, db, uid, type BodyPart, type Machine } from '../db';
 import { NumField } from './ui';
 import { Illust } from './Illust';
+import { Thumb, resizeImage } from './Thumb';
 import { fmtKg } from '../format';
 
 export const MAKERS = ['MATRIX', 'Life Fitness', 'Hammer Strength', 'Technogym', 'CYBEX', 'HOIST', 'BULL', 'RealLeader'];
@@ -65,6 +66,31 @@ export function MachineForm(props: { machine?: Machine; defaultGymId?: string; o
         </div>
         <span className="small" style={{ color: 'var(--accent)' }}>変更</span>
       </button>
+      <div className="field">
+        <span>参考画像（なければ種目のイラストを表示）</span>
+        <div className="row">
+          <Thumb machine={m} size={72} />
+          <label className="btn sm">
+            {m.image ? '画像を変更' : '画像を選ぶ'}
+            <input
+              type="file"
+              accept="image/*"
+              hidden
+              onChange={async (e) => {
+                const f = e.target.files?.[0];
+                if (f) set('image', await resizeImage(f));
+              }}
+            />
+          </label>
+          {m.image && (
+            <button type="button" className="btn sm" onClick={() => set('image', undefined)}>
+              イラストに戻す
+            </button>
+          )}
+        </div>
+        <div className="tiny dim" style={{ marginTop: 6 }}>画像はこの端末内だけに保存されます（バックアップには含まれます）。</div>
+      </div>
+      <div style={{ height: 14 }} />
       <label className="field">
         <span>マシン名（公式アプリ上の名称など）</span>
         <input value={m.name} placeholder={ex?.name} onChange={(e) => set('name', e.target.value)} />

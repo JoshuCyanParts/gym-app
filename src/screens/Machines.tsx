@@ -4,7 +4,7 @@ import { BODY_PART_LABEL, db, uid, unitOf, type Gym, type Machine } from '../db'
 import type { Nav } from '../App';
 import { Icon, Sheet, TopBar, toast } from '../components/ui';
 import { MachineForm } from '../components/MachineForm';
-import { Illust } from '../components/Illust';
+import { Thumb } from '../components/Thumb';
 import { fmtKg } from '../format';
 
 /** ジムと店舗別のマシン管理 */
@@ -74,7 +74,7 @@ export function Machines({ nav }: { nav: Nav }) {
             const x = xMap.get(m.exerciseId);
             return (
               <button key={m.id} className="list-item" onClick={() => setEditing(m)} style={{ opacity: m.active ? 1 : 0.5 }}>
-                <Illust exerciseId={m.exerciseId} size={40} />
+                <Thumb machine={m} size={40} />
                 <div className="grow">
                   <div className="bold ellipsis">{m.name}</div>
                   <div className="tiny muted ellipsis">
