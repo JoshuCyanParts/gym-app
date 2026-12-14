@@ -325,3 +325,8 @@ input::-webkit-date-and-time-value { text-align: left; }
 .bottom-actions.compact { padding: 8px 12px calc(var(--safe-b) + 8px); background: linear-gradient(to top, var(--bg) 70%, transparent); }
 .bottom-actions.compact .btn { min-height: 48px; }
 .rest.above-actions { bottom: calc(var(--safe-b) + 68px); }
+.photo-box { position: relative; width: 84px; height: 84px; border-radius: 17px; background: var(--bg2); display: grid; place-items: center; flex: none; overflow: hidden; }
+.photo-box img { width: 100%; height: 100%; }
+.photo-add { position: absolute; right: 3px; bottom: 3px; font-size: 13px; background: var(--card); border-radius: 8px; padding: 1px 3px; opacity: 0.85; }
+.photo-large { display: grid; place-items: center; background: var(--bg2); border-radius: 18px; padding: 12px; }
+.e2-head { align-items: center; }

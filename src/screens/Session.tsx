@@ -4,7 +4,7 @@ import { BODY_PART_LABEL, db, uid, unitOf, type BodyPart, type Entry, type Exerc
 import type { Nav } from '../App';
 import { Icon, Sheet, Stepper, TopBar, toast } from '../components/ui';
 import { Illust } from '../components/Illust';
-import { Thumb } from '../components/Thumb';
+import { resizeImage, Thumb } from '../components/Thumb';
 import { MachineForm } from '../components/MachineForm';
 import { fmtKg, fmtShortDate, fmtTime, isoDay } from '../format';
 import { DECISION_LABEL, rirLabel } from '../logic/progression';
@@ -380,6 +380,7 @@ function EntryCard(props: {
   const [detail, setDetail] = useState(false);
   const [showReason, setShowReason] = useState(false);
   const [weightFor, setWeightFor] = useState<SetRecord | 'bulk' | null>(null);
+  const [photo, setPhoto] = useState(false);
   const rec = useLiveQuery(
     () => (machine ? recommendFor(machine, session.startedAt, prefs, session.condition, session.id) : undefined),
     [machine, session.startedAt, session.condition, session.id, prefs],
@@ -439,13 +440,14 @@ function EntryCard(props: {
   return (
     <div id={`entry-${entry.id}`} className={`card entry2 ${complete ? 'complete' : ''} ${closed ? 'closed' : ''}`}>
       <div className="e2-head">
-        <div className="illust-box">
-          <Thumb machine={machine} size={52} />
-        </div>
+        <button className="photo-box" aria-label="マシンの写真" onClick={() => setPhoto(true)}>
+          <Thumb machine={machine} size={84} />
+          {!machine?.image && <span className="photo-add">📷</span>}
+        </button>
         <div className="grow" style={{ minWidth: 0 }}>
           <div className="entry-name ellipsis">{machine?.name ?? '（削除されたマシン）'}</div>
           <div className="tiny muted ellipsis">{muscles}</div>
-          <div className="tiny e2-last ellipsis">
+          <div className="tiny e2-last">
             前回{rec?.history.lastDate ? `(${fmtShortDate(rec.history.lastDate)})` : ''}: <b className="num">{lastSummary || 'なし'}</b>
           </div>
         </div>
@@ -633,6 +635,7 @@ function EntryCard(props: {
         </div>
       )}
 
+      {photo && machine && <PhotoSheet machine={machine} onClose={() => setPhoto(false)} />}
       {weightFor && (
         <WeightSheet
           title={weightFor === 'bulk' ? `重量（${unit}・未完了の全セット）` : `${weightFor.index + 1}セット目の重量（${unit}）`}
@@ -654,6 +657,46 @@ function EntryCard(props: {
         />
       )}
     </div>
+  );
+}
+
+function PhotoSheet({ machine, onClose }: { machine: Machine; onClose: () => void }) {
+  async function pick(f?: File) {
+    if (!f) return;
+    try {
+      await db.machines.update(machine.id, { image: await resizeImage(f, 480) });
+      toast('写真を登録しました');
+      onClose();
+    } catch {
+      toast('画像を読み込めませんでした');
+    }
+  }
+  return (
+    <Sheet title={machine.name} onClose={onClose}>
+      <div className="photo-large">
+        <Thumb machine={machine} size={240} />
+      </div>
+      <label className="btn primary block" style={{ marginTop: 14 }}>
+        {machine.image ? '写真を変更（撮影・アルバム）' : '写真を登録（撮影・アルバム）'}
+        <input type="file" accept="image/*" hidden onChange={(e) => pick(e.target.files?.[0])} />
+      </label>
+      {machine.image && (
+        <button
+          className="btn block"
+          style={{ marginTop: 10 }}
+          onClick={async () => {
+            if (!confirm('写真を削除してイラストに戻しますか？')) return;
+            await db.machines.update(machine.id, { image: undefined });
+            onClose();
+          }}
+        >
+          イラストに戻す
+        </button>
+      )}
+      <div className="tiny dim" style={{ marginTop: 10 }}>
+        このマシン（{machine.name}）の写真として保存され、次回以降も表示されます。ジムで撮った写真や、ChatGPTなどで作った画像も使えます。写真は端末内とバックアップにだけ保存されます。
+      </div>
+    </Sheet>
   );
 }
 

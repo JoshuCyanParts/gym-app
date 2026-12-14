@@ -10,7 +10,7 @@ export function Thumb({ machine, exerciseId, size = 56 }: { machine?: Machine; e
 }
 
 /** 画像を縮小してJPEGのdata URLにする（端末内保存・バックアップ用に小さく） */
-export async function resizeImage(file: File, max = 320): Promise<string> {
+export async function resizeImage(file: File, max = 480): Promise<string> {
   const url = URL.createObjectURL(file);
   try {
     const img = await new Promise<HTMLImageElement>((res, rej) => {
