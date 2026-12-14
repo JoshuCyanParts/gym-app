@@ -6,7 +6,7 @@
 - `src/db.ts` — スキーマ(v2)。ジム(gyms)→店舗別マシン(machines.gymId)。基本種目(exercises)と個別マシンを分離。実績はセット単位(sets: 単位・ウォームアップ・有酸素の分数)。予定値は planned*、種目の予定は entries.plannedMachineId/plannedName、状態は entries.status(skipped/aborted)＋セット完了状況から判定。
 - `src/seed.ts` — 組み込み種目マスター（名称揺れは aliases に統合）。起動時に bulkPut。
 - `src/logic/progression.ts` — 推奨重量（ダブルプログレッション）。純粋関数・テストあり。
-- `src/logic/workout.ts` — セッション/種目/セット操作、メニュー候補生成。
+- `src/logic/workout.ts` — セッション/種目/セット操作、メニュー候補生成。一度完了したセット(wasDone)と準備セット(warmup)は一括変更の対象外。
 - `src/logic/backup.ts` — JSON バックアップ/復元、CSV 出力。
 - `src/logic/importer.ts` — 記録の取り込み（gym-app-records形式。検証→プレビュー→登録、importIdで重複防止）。
 - `src/components/Illust.tsx` — 基本種目ごとのオリジナルSVGイラスト。

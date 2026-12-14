@@ -237,7 +237,8 @@ export async function deleteEntry(entryId: string) {
 /** 前のセットの重量・回数をコピーしてセットを追加 */
 export async function addSet(entryId: string) {
   const sets = (await db.sets.where('entryId').equals(entryId).toArray()).sort((a, b) => a.index - b.index);
-  const last = sets[sets.length - 1];
+  const lastWork = [...sets].reverse().find((s) => !s.warmup);
+  const last = lastWork ?? sets[sets.length - 1];
   const entry = await db.entries.get(entryId);
   if (!entry) return;
   const machine = await db.machines.get(entry.machineId);
@@ -246,7 +247,7 @@ export async function addSet(entryId: string) {
     entryId,
     sessionId: entry.sessionId,
     machineId: entry.machineId,
-    index: last ? last.index + 1 : 0,
+    index: sets.length ? sets[sets.length - 1].index + 1 : 0,
     plannedWeight: last?.plannedWeight,
     plannedReps: last?.plannedReps,
     weight: last?.weight ?? last?.plannedWeight,
@@ -301,19 +302,20 @@ export function weightCandidates(machine: Machine | undefined, current: number |
 export async function setBulk(entryId: string, patch: { weight?: number; reps?: number }) {
   const sets = await db.sets.where('entryId').equals(entryId).toArray();
   await db.transaction('rw', db.sets, async () => {
-    for (const s of sets) if (!s.done) await db.sets.update(s.id, patch);
+    for (const s of sets) if (!s.done && !s.wasDone && !s.warmup) await db.sets.update(s.id, patch);
   });
 }
 
-/** 予定セット数を変更（増やす時は直前のセットをコピー、減らす時は未完了セットを後ろから削除） */
+/** 本番セット数を変更（増やす時は直前の本番セットをコピー、減らす時は未完了の本番セットを後ろから削除。準備セットは数えない） */
 export async function setPlannedCount(entryId: string, n: number) {
-  const sets = (await db.sets.where('entryId').equals(entryId).toArray()).sort((a, b) => a.index - b.index);
-  const done = sets.filter((s) => s.done).length;
+  const sets = (await db.sets.where('entryId').equals(entryId).toArray()).sort((a, b) => a.index - b.index).filter((s) => !s.warmup);
+  const kept = (s: SetRecord) => s.done || s.wasDone;
+  const done = sets.filter(kept).length;
   const target = Math.max(n, done, 1);
   if (target > sets.length) {
     for (let i = sets.length; i < target; i++) await addSet(entryId);
   } else if (target < sets.length) {
-    const removable = sets.filter((s) => !s.done).reverse().slice(0, sets.length - target);
+    const removable = sets.filter((s) => !kept(s)).reverse().slice(0, sets.length - target);
     await db.sets.bulkDelete(removable.map((s) => s.id));
   }
 }
@@ -323,7 +325,7 @@ export async function completeNextSet(entryId: string): Promise<SetRecord | unde
   const sets = (await db.sets.where('entryId').equals(entryId).toArray()).sort((a, b) => a.index - b.index);
   const next = sets.find((s) => !s.done);
   if (!next) return undefined;
-  const patch: Partial<SetRecord> = { done: true, doneAt: Date.now() };
+  const patch: Partial<SetRecord> = { done: true, doneAt: Date.now(), wasDone: true };
   if (next.minutes === undefined && next.reps === undefined) patch.reps = next.plannedReps;
   await db.sets.update(next.id, patch);
   return { ...next, ...patch };
@@ -332,10 +334,52 @@ export async function completeNextSet(entryId: string): Promise<SetRecord | unde
 export async function setDone(setId: string, done: boolean) {
   const s = await db.sets.get(setId);
   if (!s) return;
-  if (!done) return db.sets.update(setId, { done: false, doneAt: undefined });
-  const patch: Partial<SetRecord> = { done: true, doneAt: Date.now() };
+  if (!done) return db.sets.update(setId, { done: false, doneAt: undefined, wasDone: true });
+  const patch: Partial<SetRecord> = { done: true, doneAt: Date.now(), wasDone: true };
   if (s.minutes === undefined && s.reps === undefined) patch.reps = s.plannedReps;
   return db.sets.update(setId, patch);
+}
+
+/** 本番セットの前に準備セット(W)を差し込む。重量は本番の約半分を目安に入れる（あとで変更可） */
+export async function addWarmupSet(entryId: string): Promise<string | undefined> {
+  const sets = (await db.sets.where('entryId').equals(entryId).toArray()).sort((a, b) => a.index - b.index);
+  const entry = await db.entries.get(entryId);
+  if (!entry) return;
+  const machine = await db.machines.get(entry.machineId);
+  // 完了済みセットの後ろ、最初の未完了セットの前に入れる
+  const pos = sets.findIndex((s) => !s.done);
+  const at = pos < 0 ? sets.length : pos;
+  const ref = sets.find((s) => !s.done && !s.warmup) ?? sets.find((s) => !s.warmup);
+  const step = machine?.increment;
+  let weight = ref?.weight !== undefined ? ref.weight / 2 : undefined;
+  if (weight !== undefined && step) weight = Math.max(machine?.minWeight ?? 0, Math.round(weight / step) * step);
+  if (weight !== undefined) weight = Math.round(weight * 10) / 10;
+  const id = uid();
+  await db.transaction('rw', db.sets, async () => {
+    for (const s of sets.slice(at)) await db.sets.update(s.id, { index: s.index + 1 });
+    await db.sets.add({
+      id,
+      entryId,
+      sessionId: entry.sessionId,
+      machineId: entry.machineId,
+      index: at < sets.length ? sets[at].index : (sets[sets.length - 1]?.index ?? -1) + 1,
+      weight,
+      reps: ref?.reps ?? ref?.plannedReps,
+      unit: unitOf(machine),
+      warmup: true,
+      done: false,
+    });
+  });
+  return id;
+}
+
+/** メモに書かれた重量（例: 41kg）が記録にない場合に返す */
+export function memoWeightMismatch(note: string | undefined, sets: SetRecord[]): number[] {
+  if (!note) return [];
+  const norm = note.replace(/[０-９．]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xfee0));
+  const found = [...norm.matchAll(/(\d+(?:\.\d+)?)\s*(?:kg|ｋｇ|キロ|lb)/gi)].map((m) => Number(m[1]));
+  const recorded = sets.filter((s) => s.done && s.weight !== undefined).map((s) => s.weight!);
+  return [...new Set(found)].filter((w) => !recorded.some((r) => Math.abs(r - w) < 0.05));
 }
 
 /** 前回の実績を短く表示（例: 31.5kg×12回×3セット / 25〜31.5kg×12回×2セット） */

@@ -108,6 +108,8 @@ export interface SetRecord {
   rir?: number;
   done: boolean;
   doneAt?: number;
+  /** 一度でも完了にしたセット。未完了に戻しても一括変更の対象にしない */
+  wasDone?: boolean;
   /** 重量の単位（マシンの単位を記録時に保存） */
   unit?: WeightUnit;
   /** ウォーミングアップセット */

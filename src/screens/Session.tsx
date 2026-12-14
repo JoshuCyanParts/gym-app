@@ -21,6 +21,8 @@ import {
   machineForExercise,
   moveEntry,
   recommendFor,
+  addWarmupSet,
+  memoWeightMismatch,
   setBulk,
   setDone,
   setPlannedCount,
@@ -220,6 +222,8 @@ export function SessionScreen({ id, nav }: { id: string; nav: Nav }) {
           gymName={gym?.name}
           items={items}
           bodyWeight={bodyWeight?.weight}
+          machines={mMap}
+          prefs={prefs}
           onClose={() => setFinishing(false)}
           onFinished={() => {
             setFinishing(false);
@@ -381,6 +385,7 @@ function EntryCard(props: {
   const [showReason, setShowReason] = useState(false);
   const [weightFor, setWeightFor] = useState<SetRecord | 'bulk' | null>(null);
   const [photo, setPhoto] = useState(false);
+  const [editing, setEditing] = useState<SetRecord | null>(null);
   const rec = useLiveQuery(
     () => (machine ? recommendFor(machine, session.startedAt, prefs, session.condition, session.id) : undefined),
     [machine, session.startedAt, session.condition, session.id, prefs],
@@ -397,7 +402,11 @@ function EntryCard(props: {
   const complete = sets.length > 0 && pending.length === 0;
 
   // まとめ表示する値（未完了セット、なければ最後のセット）
-  const basis = pending.length ? pending : sets.slice(-1);
+  const work = sets.filter((s) => !s.warmup);
+  const warm = sets.filter((s) => s.warmup);
+  const workPending = work.filter((s) => !s.done);
+  const basis = workPending.length ? workPending : work.length ? work.slice(-1) : sets.slice(-1);
+  const workNo = (s: SetRecord) => work.indexOf(s) + 1;
   const weights = [...new Set(basis.map((s) => s.weight))];
   const bulkWeight = weights.length === 1 ? weights[0] : undefined;
   const mixedWeight = weights.length > 1;
@@ -417,8 +426,10 @@ function EntryCard(props: {
   }
 
   async function togglePill(s: SetRecord) {
-    await setDone(s.id, !s.done);
-    if (!s.done) await afterComplete(pending.length - 1);
+    // 完了済みは確認シートを開く（誤タップで取り消さない）
+    if (s.done) return setEditing(s);
+    await setDone(s.id, true);
+    await afterComplete(pending.length - 1);
   }
 
   async function toggleAll() {
@@ -435,7 +446,15 @@ function EntryCard(props: {
   const last = rec?.history.lastSets ?? [];
   const lastSummary = summarizeSets(last, unit);
   const muscles = exercise ? [BODY_PART_LABEL[exercise.bodyPart], ...exercise.primaryMuscles].join('・') : '';
-  const nextIdx = pending[0] ? sets.indexOf(pending[0]) + 1 : undefined;
+  const next = pending[0];
+  const nextLabel = !next ? '完了' : next.warmup ? '準備セット 完了' : `${workNo(next)}セット目 完了`;
+  const setLabel = (x: SetRecord) => (x.warmup ? `準備セット${warm.length > 1 ? warm.indexOf(x) + 1 : ''}` : `${workNo(x)}セット目`);
+
+  async function addWarmup() {
+    const id = await addWarmupSet(entry.id);
+    const ns = id ? await db.sets.get(id) : undefined;
+    if (ns) setWeightFor(ns);
+  }
 
   return (
     <div id={`entry-${entry.id}`} className={`card entry2 ${complete ? 'complete' : ''} ${closed ? 'closed' : ''}`}>
@@ -480,7 +499,7 @@ function EntryCard(props: {
               </div>
             </button>
             <Mini label="回数" value={bulkReps} suffix="回" min={1} disabled={complete} onChange={(v) => setBulk(entry.id, { reps: v })} />
-            <Mini label="セット" value={sets.length} suffix="" min={Math.max(1, doneSets.length)} onChange={(v) => setPlannedCount(entry.id, v)} />
+            <Mini label="セット" value={work.length} suffix="" min={Math.max(1, work.filter((x) => x.done || x.wasDone).length)} onChange={(v) => setPlannedCount(entry.id, v)} />
           </div>
 
           {rec && rec.decision !== 'calibrate' && !complete && (
@@ -514,18 +533,24 @@ function EntryCard(props: {
 
           <div className="e2-progress">
             <div className="pills">
-              {sets.map((s, k) => (
-                <button key={s.id} className={`pill num ${s.done ? 'on' : ''} ${s.warmup ? 'warm' : ''}`} onClick={() => togglePill(s)} aria-label={`${k + 1}セット目`}>
-                  {s.done ? '✓' : s.warmup ? 'W' : k + 1}
+              {sets.map((s) => (
+                <button key={s.id} className={`pill num ${s.done ? 'on' : ''} ${s.warmup ? 'warm' : ''}`} onClick={() => togglePill(s)} aria-label={setLabel(s)}>
+                  {s.warmup ? (s.done ? 'W✓' : 'W') : s.done ? '✓' : workNo(s)}
                 </button>
               ))}
+              {!complete && (
+                <button className="pill add-w" onClick={addWarmup} aria-label="準備セットを追加">
+                  ＋W
+                </button>
+              )}
             </div>
             <button className="btn primary done-btn" disabled={complete} onClick={completeNext}>
-              {complete ? '完了' : `${nextIdx}セット目 完了`}
+              {nextLabel}
             </button>
           </div>
           <div className="tiny muted e2-count num">
-            {doneSets.length}/{sets.length}セット完了
+            {warm.length ? `本番 ${work.filter((x) => x.done).length}/${work.length} ・ 準備 ${warm.filter((x) => x.done).length}/${warm.length}` : `${doneSets.length}/${sets.length}セット完了`}
+            {doneSets.length > 0 && <span className="dim">　完了済みはタップで確認・修正</span>}
           </div>
 
           {lastDone && (
@@ -538,7 +563,7 @@ function EntryCard(props: {
               ))}
             </div>
           )}
-          {lastDone && <div className="tiny dim" style={{ padding: '0 12px 4px' }}>↑ {sets.indexOf(lastDone) + 1}セット目が終わった時点で、あと何回できそうだったか</div>}
+          {lastDone && <div className="tiny dim" style={{ padding: '0 12px 4px' }}>↑ {workNo(lastDone)}セット目が終わった時点で、あと何回できそうだったか</div>}
         </>
       )}
 
@@ -592,7 +617,7 @@ function EntryCard(props: {
                 <div key={s.id}>
                   <div className={`set ${s.done ? 'done' : ''} ${s.warmup ? 'warm' : ''}`}>
                     <button className="set-idx" aria-label="ウォームアップ切替" onClick={() => db.sets.update(s.id, { warmup: !s.warmup })}>
-                      {s.warmup ? 'W' : s.index + 1}
+                      {s.warmup ? 'W' : workNo(s)}
                     </button>
                     <button className="weight-btn num" onClick={() => setWeightFor(s)}>
                       {s.weight !== undefined ? fmtKg(s.weight) : '—'}
@@ -635,28 +660,126 @@ function EntryCard(props: {
         </div>
       )}
 
+      {editing && <SetSheet set={sets.find((x) => x.id === editing.id) ?? editing} label={setLabel(editing)} machine={machine} prefs={prefs} cardio={cardio} onClose={() => setEditing(null)} />}
       {photo && machine && <PhotoSheet machine={machine} onClose={() => setPhoto(false)} />}
       {weightFor && (
         <WeightSheet
-          title={weightFor === 'bulk' ? `重量（${unit}・未完了の全セット）` : `${weightFor.index + 1}セット目の重量（${unit}）`}
+          title={weightFor === 'bulk' ? `重量（${unit}・未完了の本番セット）` : `${setLabel(weightFor)}の重量（${unit}）`}
           value={weightFor === 'bulk' ? bulkWeight ?? pending[0]?.weight : weightFor.weight}
           lastWeight={last.length ? Math.max(...last.map((s) => s.weight ?? 0)) || undefined : undefined}
           recWeight={rec?.weight}
           step={machine?.increment ?? (unit === 'lb' ? 5 : prefs.fallbackIncrement)}
           candidates={weightCandidates(machine, weightFor === 'bulk' ? bulkWeight ?? pending[0]?.weight : weightFor.weight, prefs.fallbackIncrement, usedWeights ?? [])}
-          forwardOption={weightFor !== 'bulk'}
+          forwardOption={weightFor !== 'bulk' && !weightFor.warmup}
           onClose={() => setWeightFor(null)}
           onPick={async (w, forward) => {
             if (weightFor === 'bulk') await setBulk(entry.id, { weight: w });
             else {
               await db.sets.update(weightFor.id, { weight: w });
-              if (forward) for (const x of sets) if (x.index > weightFor.index && !x.done) await db.sets.update(x.id, { weight: w });
+              if (forward && !weightFor.warmup) for (const x of sets) if (x.index > weightFor.index && !x.done && !x.wasDone && !x.warmup) await db.sets.update(x.id, { weight: w });
             }
             setWeightFor(null);
           }}
         />
       )}
     </div>
+  );
+}
+
+/** 1セットの確認・修正（完了の取り消しもここから） */
+function SetSheet(props: { set: SetRecord; label: string; machine?: Machine; prefs: Prefs; cardio: boolean; onClose: () => void }) {
+  const { set: s, machine, prefs } = props;
+  const unit = unitOf(machine);
+  const [weightOpen, setWeightOpen] = useState(false);
+  const desc = props.cardio ? `${s.minutes ?? '?'}分` : `${s.weight !== undefined ? fmtKg(s.weight) : '?'}${unit}×${s.reps ?? s.plannedReps ?? '?'}回`;
+  return (
+    <Sheet title={`${machine?.name ?? ''} ${props.label}`} onClose={props.onClose}>
+      <div className="row between" style={{ marginBottom: 10 }}>
+        <div className="bold num" style={{ fontSize: 20 }}>{desc}</div>
+        <span className={`badge ${s.done ? 'increase' : ''}`}>{s.done ? '完了' : '未完了'}</span>
+      </div>
+      {props.cardio ? (
+        <div className="row between">
+          <span className="small muted">時間（分）</span>
+          <Stepper value={s.minutes} step={1} onChange={(v) => db.sets.update(s.id, { minutes: v })} />
+        </div>
+      ) : (
+        <>
+          <div className="set-edit-grid">
+            <div>
+              <div className="tiny muted">重量（{unit}）</div>
+              <button className="weight-btn num" style={{ width: '100%', minHeight: 48 }} onClick={() => setWeightOpen(true)}>
+                {s.weight !== undefined ? fmtKg(s.weight) : '—'}
+              </button>
+            </div>
+            <div>
+              <div className="tiny muted">回数</div>
+              <Stepper value={s.reps ?? s.plannedReps} step={1} onChange={(v) => db.sets.update(s.id, { reps: v })} />
+            </div>
+          </div>
+          {!s.warmup && (
+            <div className="rir-row" style={{ marginTop: 10 }}>
+              <span className="lbl">余力</span>
+              {RIR_CHOICES.map(([v, label]) => (
+                <button key={v} className={`rir ${s.rir === v ? 'on' : ''}`} onClick={() => db.sets.update(s.id, { rir: s.rir === v ? undefined : v })}>
+                  {label}
+                </button>
+              ))}
+            </div>
+          )}
+          <div className="chips" style={{ marginTop: 12 }}>
+            <button className={`chip ${!s.warmup ? 'on' : ''}`} onClick={() => db.sets.update(s.id, { warmup: false })}>
+              本番セット
+            </button>
+            <button className={`chip ${s.warmup ? 'on' : ''}`} onClick={() => db.sets.update(s.id, { warmup: true, rir: undefined })}>
+              準備セット（W）
+            </button>
+          </div>
+          <div className="tiny dim" style={{ marginTop: 4 }}>準備セットは集計・おすすめ重量の計算に使いません。</div>
+        </>
+      )}
+      {s.done ? (
+        <button
+          className="btn block"
+          style={{ marginTop: 16 }}
+          onClick={async () => {
+            if (!confirm(`${props.label}（${desc}）を未完了に戻しますか？\n重量・回数はそのまま残ります。`)) return;
+            await setDone(s.id, false);
+            props.onClose();
+          }}
+        >
+          未完了に戻す
+        </button>
+      ) : (
+        <button
+          className="btn primary block"
+          style={{ marginTop: 16 }}
+          onClick={async () => {
+            await setDone(s.id, true);
+            props.onClose();
+          }}
+        >
+          完了にする
+        </button>
+      )}
+      <button className="btn ghost block" style={{ marginTop: 6 }} onClick={props.onClose}>
+        閉じる
+      </button>
+      {weightOpen && (
+        <WeightSheet
+          title={`${props.label}の重量（${unit}）`}
+          value={s.weight}
+          step={machine?.increment ?? (unit === 'lb' ? 5 : prefs.fallbackIncrement)}
+          candidates={weightCandidates(machine, s.weight, prefs.fallbackIncrement, [])}
+          forwardOption={false}
+          onClose={() => setWeightOpen(false)}
+          onPick={async (w) => {
+            await db.sets.update(s.id, { weight: w });
+            setWeightOpen(false);
+          }}
+        />
+      )}
+    </Sheet>
   );
 }
 
@@ -718,8 +841,20 @@ function CardioField(props: { label: string; value?: number; onChange: (v?: numb
   );
 }
 
-function FinishSheet(props: { session: Session; gymName?: string; items: SummaryEntry[]; bodyWeight?: number; onClose: () => void; onFinished: () => void }) {
+function FinishSheet(props: {
+  session: Session;
+  gymName?: string;
+  items: SummaryEntry[];
+  bodyWeight?: number;
+  machines: Map<string, Machine>;
+  prefs: Prefs;
+  onClose: () => void;
+  onFinished: () => void;
+}) {
   const { session, items } = props;
+  const [editing, setEditing] = useState<{ setId: string; label: string; item: SummaryEntry } | null>(null);
+  const warnings = items.map((i) => memoWeightMismatch(i.entry.note, i.sets));
+  const editingSet = editing ? editing.item.sets.find((x) => x.id === editing.setId) : undefined;
   const isActive = session.status === 'active';
   const sm = summarize(session, items);
   const pendingSets = sm.plannedSets - sm.doneSets;
@@ -759,14 +894,53 @@ function FinishSheet(props: { session: Session; gymName?: string; items: Summary
       <div className="tiny muted" style={{ margin: '8px 2px' }}>
         総負荷 {Math.round(sm.volume).toLocaleString()}kg ・ 体重 {props.bodyWeight !== undefined ? `${fmtKg(props.bodyWeight)}kg` : '未入力'}
       </div>
+      <div className="section-title" style={{ marginTop: 14 }}>実績の確認（タップで修正）</div>
       <div className="card" style={{ padding: '4px 12px' }}>
-        {items.map((i) => (
-          <div key={i.entry.id} className="sum-line">
-            <div className="small bold ellipsis">{i.name}</div>
-            <div className="tiny muted num">{entryLineShort(i)}</div>
-          </div>
-        ))}
+        {items.map((i, n) => {
+          const touched = i.sets.some((x) => x.done);
+          const workSets = i.sets.filter((x) => !x.warmup);
+          return (
+            <div key={i.entry.id} className="sum-line">
+              <div className="row between">
+                <div className="small bold ellipsis">{i.name}</div>
+                {!touched && <div className="tiny muted">{entryLineShort(i)}</div>}
+              </div>
+              {touched &&
+                i.sets.map((x) => {
+                  const label = x.warmup ? '準備' : `${workSets.indexOf(x) + 1}`;
+                  const full = x.warmup ? '準備セット' : `${label}セット目`;
+                  return (
+                    <button key={x.id} className={`review-row num ${x.done ? '' : 'undone'}`} onClick={() => setEditing({ setId: x.id, label: full, item: i })}>
+                      <span className={`review-idx ${x.warmup ? 'warm' : ''}`}>{x.warmup ? 'W' : label}</span>
+                      <span className="grow">
+                        {i.cardio
+                          ? `${x.minutes ?? '?'}分`
+                          : `${x.weight !== undefined ? fmtKg(x.weight) : '?'}${i.unit} × ${x.reps ?? x.plannedReps ?? '?'}回`}
+                        {x.rir !== undefined && !x.warmup && <span className="tiny muted">　余力{rirLabel(x.rir)}</span>}
+                      </span>
+                      <span className="tiny">{x.done ? '✓' : '未完了（記録しない）'}</span>
+                    </button>
+                  );
+                })}
+              {warnings[n].length > 0 && (
+                <div className="tiny warn-line">
+                  ⚠ メモの「{warnings[n].map((w) => `${fmtKg(w)}kg`).join('・')}」が記録にありません。必要なら上の行をタップして直してください。
+                </div>
+              )}
+            </div>
+          );
+        })}
       </div>
+      {editing && editingSet && (
+        <SetSheet
+          set={editingSet}
+          label={editing.label}
+          machine={props.machines.get(editing.item.entry.machineId)}
+          prefs={props.prefs}
+          cardio={editing.item.cardio}
+          onClose={() => setEditing(null)}
+        />
+      )}
       {pendingSets > 0 && isActive && <div className="tiny" style={{ color: 'var(--down)', margin: '8px 2px' }}>未完了の{pendingSets}セットは実績に含まれません（予定として残ります）。</div>}
       <div className="section-title">終わってみて疲労感は？</div>
       <div className="chips">
